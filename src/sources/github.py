@@ -25,6 +25,11 @@ parent_dir = current_dir.parent
 sys.path.insert(0, str(parent_dir))
 
 try:
+    from utils.version_compare import compare_versions
+except ImportError:  # pragma: no cover - fallback for package-style imports
+    from src.utils.version_compare import compare_versions
+
+try:
     from utils.token_manager import TokenManager
     from utils.unified_utils import GitHubAPI, GitHubConfig
     from config import get_config_manager, get_config
@@ -496,7 +501,7 @@ class GitHubVersionAnalyzer:
                     "NormalizedMatches": 0,
                     "GitHubURLsChecked": "",
                     "GitHubVersionChecked": "",
-                    "ComparisonFailureReason": "No GitHub repo found"
+                    "ComparisonFailureReason": "No GitHub repo found",
                     "IsVersionPresent": False,
                     "HasOpenPullRequests": open_prs,
                 }
@@ -686,29 +691,46 @@ class GitHubVersionAnalyzer:
 
         return None, None
 
-    def _process_release_data(self, release_data: Dict[str, Any]) -> Dict[str, Any]:
-        """Process GitHub release data into package format."""
-        result = {}
+    def _process_release_data(
+        self, release_data: Dict[str, Any], winget_version: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Process GitHub release data into its own columns.
+
+        Upstream values must never be written into ``CurrentLatestVersionInWinGet``
+        or ``LatestVersionURLsInWinGet``. The filters compare those WinGet columns
+        against the GitHub ones, so overwriting them made every package look
+        up to date and nothing was ever selected for an update.
+        """
+        result: Dict[str, Any] = {}
         
-        # Extract version information (use existing column names)
-        result['CurrentLatestVersionInWinGet'] = release_data.get('tag_name', '')
-        result['AvailableVersions'] = release_data.get('tag_name', '')
+        # Extract version information into GitHub-specific columns
+        tag = (release_data.get('tag_name') or '').replace('%2B', '+')
+        result['GitHubLatest'] = tag or 'Not found'
         
         # Extract download URLs from assets
         assets = release_data.get('assets', [])
         download_urls = [asset.get('browser_download_url') for asset in assets if asset.get('browser_download_url')]
-        result['LatestVersionURLsInWinGet'] = ','.join(download_urls)
-        result['InstallerURLsCount'] = len(download_urls)
+        result['LatestReleaseInstallerURLsOfGitHub'] = ','.join(download_urls)
+        result['GitHubAssetCount'] = len(download_urls)
         
         # Extract URL patterns
         if download_urls:
             url_patterns = self._extract_url_patterns(download_urls)
-            result['URLPatterns'] = ','.join(url_patterns)
+            result['GitHubURLPatterns'] = ','.join(sorted(url_patterns))
         
         # Additional metadata
-        result['ReleaseDate'] = release_data.get('published_at', '')
-        result['IsPrerelease'] = release_data.get('prerelease', False)
-        result['ReleaseNotes'] = release_data.get('body', '')
+        result['GitHubReleaseDate'] = release_data.get('published_at', '')
+        result['GitHubIsPrerelease'] = bool(release_data.get('prerelease', False))
+        result['GitHubReleaseNotes'] = release_data.get('body', '')
+
+        # Compare with the version actually published in WinGet. An empty
+        # string component outranks a suffixed one (1.2.3 > 1.2.3-beta).
+        if tag and winget_version:
+            ordering = compare_versions(tag, winget_version)
+            result['VersionComparison'] = (
+                'newer' if ordering > 0 else 'equal' if ordering == 0 else 'older'
+            )
+            result['IsVersionPresent'] = ordering <= 0
 
         return result
 

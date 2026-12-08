@@ -390,7 +390,10 @@ class GitHubVersionAnalyzer:
                 release_data = self.github_api.get_latest_release(owner, repo)
                 if release_data:
                     # Process release data
-                    github_data = self._process_release_data(release_data)
+                    github_data = self._process_release_data(
+                        release_data,
+                        package_data.get('CurrentLatestVersionInWinGet'),
+                    )
                     package_data.update(github_data)
                     
                     # Perform WinGet comparison if we have GitHub URLs
@@ -458,29 +461,48 @@ class GitHubVersionAnalyzer:
 
         return None, None
 
-    def _process_release_data(self, release_data: Dict[str, Any]) -> Dict[str, Any]:
-        """Process GitHub release data into package format."""
-        result = {}
+    def _process_release_data(
+        self, release_data: Dict[str, Any], winget_version: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Process GitHub release data into GitHub columns only.
+
+        Writing upstream values into ``CurrentLatestVersionInWinGet`` made the
+        staleness filters compare GitHub against itself, so no package ever
+        looked out of date.
+        """
+        try:
+            from utils.version_compare import compare_versions
+        except ImportError:  # pragma: no cover - package-style imports
+            from src.utils.version_compare import compare_versions
+
+        result: Dict[str, Any] = {}
         
-        # Extract version information (use existing column names)
-        result['CurrentLatestVersionInWinGet'] = release_data.get('tag_name', '')
-        result['AvailableVersions'] = release_data.get('tag_name', '')
+        # Extract version information into GitHub-specific columns
+        tag = (release_data.get('tag_name') or '').replace('%2B', '+')
+        result['GitHubLatest'] = tag or 'Not found'
         
         # Extract download URLs from assets
         assets = release_data.get('assets', [])
         download_urls = [asset.get('browser_download_url') for asset in assets if asset.get('browser_download_url')]
-        result['LatestVersionURLsInWinGet'] = ','.join(download_urls)
-        result['InstallerURLsCount'] = len(download_urls)
+        result['LatestReleaseInstallerURLsOfGitHub'] = ','.join(download_urls)
+        result['GitHubAssetCount'] = len(download_urls)
         
         # Extract URL patterns
         if download_urls:
             url_patterns = self._extract_url_patterns(download_urls)
-            result['URLPatterns'] = ','.join(url_patterns)
+            result['GitHubURLPatterns'] = ','.join(sorted(url_patterns))
         
         # Additional metadata
-        result['ReleaseDate'] = release_data.get('published_at', '')
-        result['IsPrerelease'] = release_data.get('prerelease', False)
-        result['ReleaseNotes'] = release_data.get('body', '')
+        result['GitHubReleaseDate'] = release_data.get('published_at', '')
+        result['GitHubIsPrerelease'] = bool(release_data.get('prerelease', False))
+        result['GitHubReleaseNotes'] = release_data.get('body', '')
+
+        if tag and winget_version:
+            ordering = compare_versions(tag, winget_version)
+            result['VersionComparison'] = (
+                'newer' if ordering > 0 else 'equal' if ordering == 0 else 'older'
+            )
+            result['IsVersionPresent'] = ordering <= 0
 
         return result
 
