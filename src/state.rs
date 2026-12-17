@@ -219,6 +219,9 @@ impl State {
             connection.execute_batch(SCHEMA)?;
             let _ = connection.execute("ALTER TABLE package_index ADD COLUMN extra_source TEXT", []);
             let _ = connection.execute("ALTER TABLE plan_results ADD COLUMN first_planned_epoch REAL", []);
+            let _ = connection.execute("ALTER TABLE apply_results ADD COLUMN pr_state TEXT", []);
+            let _ = connection.execute("ALTER TABLE apply_results ADD COLUMN pr_labels TEXT", []);
+            let _ = connection.execute("ALTER TABLE apply_results ADD COLUMN pr_checked_at TEXT", []);
             // Parsed entries in file_cache depend on the parser; drop them
             // once when it changes so every file is read again.
             let parser: Option<String> = connection
@@ -685,6 +688,29 @@ impl State {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    /// Submitted items with a PR link: (package, version, pr_url).
+    pub fn submitted_prs(&self) -> Result<Vec<(String, String, String)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT package_id, version, pr_url FROM apply_results \
+             WHERE pr_url IS NOT NULL AND pr_url <> '' ORDER BY updated_at DESC",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn set_pr_state(&self, package_id: &str, version: &str, pr_state: &str, labels: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE apply_results SET pr_state = ?, pr_labels = ?, pr_checked_at = ? \
+             WHERE package_id = ? AND version = ?",
+            params![pr_state, labels, crate::now_iso(), package_id.to_ascii_lowercase(), version],
+        )?;
+        Ok(())
     }
 
     /// When each (lower-case package id, upstream version) was first seen

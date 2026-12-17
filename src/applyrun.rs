@@ -273,9 +273,141 @@ pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Resul
     Ok(summary)
 }
 
+/// State of one submitted PR, in plain words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrStatus {
+    /// merged, closed, open, waiting-on-you, validation-failed
+    pub state: String,
+    pub labels: Vec<String>,
+}
+
+/// Turn GitHub's PR fields into one state. A PR waiting on the author
+/// (changes requested, or winget-pkgs' Needs-Author-Feedback label) and a
+/// PR whose validation failed need you; plain open ones only need time.
+pub fn summarize_pr(state: &str, merged: bool, labels: &[String], changes_requested: bool) -> String {
+    if merged {
+        return "merged".into();
+    }
+    if state == "closed" {
+        return "closed".into();
+    }
+    let has = |needle: &str| labels.iter().any(|label| label.to_ascii_lowercase().contains(needle));
+    if changes_requested || has("needs-author-feedback") || has("changes-requested") {
+        "waiting-on-you".into()
+    } else if has("validation") && (has("error") || has("failed") || has("failure")) {
+        "validation-failed".into()
+    } else {
+        "open".into()
+    }
+}
+
+fn github_get(url: &str, token: Option<&str>) -> anyhow::Result<serde_json::Value> {
+    let mut request = ureq::get(url)
+        .set("User-Agent", "winget-tool/0.1 (+pr status)")
+        .set("Accept", "application/vnd.github+json")
+        .timeout(Duration::from_secs(30));
+    if let Some(token) = token {
+        request = request.set("Authorization", &format!("Bearer {token}"));
+    }
+    Ok(request.call()?.into_json()?)
+}
+
+/// Fetch the current state of a PR from its URL
+/// (`https://github.com/<owner>/<repo>/pull/<n>`).
+pub fn fetch_pr_status(pr_url: &str, token: Option<&str>) -> anyhow::Result<PrStatus> {
+    let path = pr_url
+        .split("github.com/")
+        .nth(1)
+        .ok_or_else(|| anyhow::anyhow!("not a GitHub PR link: {pr_url}"))?;
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 4 || parts[2] != "pull" {
+        anyhow::bail!("not a GitHub PR link: {pr_url}");
+    }
+    let api = format!("https://api.github.com/repos/{}/{}/pulls/{}", parts[0], parts[1], parts[3]);
+    let pull = github_get(&api, token)?;
+    let state = pull.get("state").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let merged = pull.get("merged").and_then(|v| v.as_bool()).unwrap_or(false);
+    let labels: Vec<String> = pull
+        .get("labels")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|label| label.get("name").and_then(|v| v.as_str()).map(str::to_string))
+        .collect();
+    // Latest review per reviewer: still asking for changes?
+    let mut changes_requested = false;
+    if state == "open" {
+        if let Ok(reviews) = github_get(&format!("{api}/reviews?per_page=100"), token) {
+            let mut latest: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+            for review in reviews.as_array().into_iter().flatten() {
+                let who = review.pointer("/user/login").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let what = review.get("state").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                if what != "COMMENTED" {
+                    latest.insert(who, what);
+                }
+            }
+            changes_requested = latest.values().any(|state| state == "CHANGES_REQUESTED");
+        }
+    }
+    Ok(PrStatus {
+        state: summarize_pr(&state, merged, &labels, changes_requested),
+        labels,
+    })
+}
+
+/// `apply --status`: refresh every recorded PR and print what needs you.
+pub fn refresh_status(state: &State, token: Option<&str>) -> Result<()> {
+    let prs = state.submitted_prs()?;
+    if prs.is_empty() {
+        println!("apply --status: no submitted PRs recorded yet");
+        return Ok(());
+    }
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut attention: Vec<String> = Vec::new();
+    for (package_id, version, url) in &prs {
+        match fetch_pr_status(url, token) {
+            Ok(status) => {
+                let labels = status.labels.join(", ");
+                state.set_pr_state(package_id, version, &status.state, &labels)?;
+                *counts.entry(status.state.clone()).or_default() += 1;
+                if ["waiting-on-you", "validation-failed", "closed"].contains(&status.state.as_str()) {
+                    attention.push(format!("  {:<18} {package_id} {version} {url} [{labels}]", status.state));
+                }
+            }
+            Err(error) => {
+                *counts.entry("unknown".into()).or_default() += 1;
+                attention.push(format!("  {:<18} {package_id} {version} {url} ({error})", "unknown"));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    println!("apply --status: {} PR(s)", prs.len());
+    for (status, count) in &counts {
+        println!("  {status:<18} {count}");
+    }
+    if !attention.is_empty() {
+        println!("needs a look:");
+        for line in attention {
+            println!("{line}");
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pr_states_in_plain_words() {
+        let labels = |list: &[&str]| list.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+        assert_eq!(summarize_pr("closed", true, &[], false), "merged");
+        assert_eq!(summarize_pr("closed", false, &[], false), "closed");
+        assert_eq!(summarize_pr("open", false, &labels(&["Needs-Author-Feedback"]), false), "waiting-on-you");
+        assert_eq!(summarize_pr("open", false, &[], true), "waiting-on-you");
+        assert_eq!(summarize_pr("open", false, &labels(&["Validation-Installation-Error"]), false), "validation-failed");
+        assert_eq!(summarize_pr("open", false, &labels(&["Azure-Pipeline-Passed"]), false), "open");
+    }
 
     #[test]
     fn tells_temporary_failures_apart() {

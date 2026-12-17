@@ -339,6 +339,10 @@ enum Command {
         /// Print the saved run log and exit
         #[arg(long)]
         log: bool,
+        /// Fetch the current state of every submitted PR (merged, closed,
+        /// waiting on you, validation failed) and exit
+        #[arg(long)]
+        status: bool,
         /// Run only the items whose last result was `failed`
         #[arg(long)]
         only_failed: bool,
@@ -2086,8 +2090,11 @@ fn main() -> Result<()> {
         Command::RemovalScript { plan, output, repo_root } => {
             cmd_removal_script(plan, output, root(repo_root))
         }
-        Command::Apply { plan, yes, db, fresh, log, only_failed } => {
+        Command::Apply { plan, yes, db, fresh, log, status, only_failed } => {
             let state = State::open(&db_path(db))?;
+            if status {
+                return applyrun::refresh_status(&state, settings().token().as_deref());
+            }
             if log {
                 let rows = state.apply_results()?;
                 println!("apply log: {} item(s)", rows.len());
