@@ -127,7 +127,7 @@ fn fetch_atom(repo: &str, etag: Option<&str>) -> AtomResult {
     let mut last_error = String::new();
 
     for attempt in 0..3u32 {
-        let mut request = ureq::get(&url)
+        let mut request = crate::http::get(&url)
             .set("User-Agent", USER_AGENT)
             .set(
                 "Accept",
@@ -140,8 +140,8 @@ fn fetch_atom(repo: &str, etag: Option<&str>) -> AtomResult {
 
         match request.call() {
             Ok(response) => {
-                // ureq only maps 4xx/5xx to Err, so a 304 arrives here as an
-                // empty 200-like response and must be detected by status.
+                // Only 4xx/5xx become errors (crate::http), so a 304 arrives
+                // here as an empty response and is detected by status.
                 if response.status() == 304 {
                     return (AtomStatus::NotModified, Vec::new(), None, None);
                 }
@@ -159,8 +159,8 @@ fn fetch_atom(repo: &str, etag: Option<&str>) -> AtomResult {
                 }
                 return (AtomStatus::Ok, parse_atom_versions(&body), new_etag, parse_atom_latest(&body));
             }
-            Err(ureq::Error::Status(304, _)) => return (AtomStatus::NotModified, Vec::new(), None, None),
-            Err(ureq::Error::Status(404, _)) => return (AtomStatus::Missing, Vec::new(), None, None),
+            Err(crate::http::Error::Status(304, _)) => return (AtomStatus::NotModified, Vec::new(), None, None),
+            Err(crate::http::Error::Status(404, _)) => return (AtomStatus::Missing, Vec::new(), None, None),
             Err(error) => {
                 last_error = error.to_string();
                 std::thread::sleep(Duration::from_millis(500 * u64::from(attempt + 1)));

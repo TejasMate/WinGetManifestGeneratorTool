@@ -339,7 +339,7 @@ pub fn summarize_pr(state: &str, merged: bool, labels: &[String], changes_reques
 }
 
 fn github_get(url: &str, token: Option<&str>) -> anyhow::Result<serde_json::Value> {
-    let mut request = ureq::get(url)
+    let mut request = crate::http::get(url)
         .set("User-Agent", "winget-tool/0.1 (+pr status)")
         .set("Accept", "application/vnd.github+json")
         .timeout(Duration::from_secs(30));

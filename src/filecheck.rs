@@ -14,7 +14,7 @@ const MIN_BYTES: u64 = 1024;
 /// Size of the file at `url` in bytes, if the server tells. Errors when the
 /// file is missing or the host cannot be reached.
 pub fn remote_size(url: &str) -> Result<Option<u64>, String> {
-    let head = ureq::head(url)
+    let head = crate::http::head(url)
         .set("User-Agent", USER_AGENT)
         .timeout(Duration::from_secs(30))
         .call();
@@ -24,14 +24,14 @@ pub fn remote_size(url: &str) -> Result<Option<u64>, String> {
                 .header("Content-Length")
                 .and_then(|value| value.parse::<u64>().ok()));
         }
-        Err(ureq::Error::Status(code, _)) if code == 404 || code == 410 => {
+        Err(crate::http::Error::Status(code, _)) if code == 404 || code == 410 => {
             return Err(format!("file not found ({code}): {url}"));
         }
         // Some hosts refuse HEAD (403/405/501): ask for one byte instead.
-        Err(ureq::Error::Status(_, _)) => {}
+        Err(crate::http::Error::Status(_, _)) => {}
         Err(error) => return Err(format!("cannot reach {url}: {error}")),
     }
-    match ureq::get(url)
+    match crate::http::get(url)
         .set("User-Agent", USER_AGENT)
         .set("Range", "bytes=0-0")
         .timeout(Duration::from_secs(30))
@@ -49,7 +49,7 @@ pub fn remote_size(url: &str) -> Result<Option<u64>, String> {
                     .filter(|length| *length > 1)
             }))
         }
-        Err(ureq::Error::Status(code, _)) => Err(format!("file not available ({code}): {url}")),
+        Err(crate::http::Error::Status(code, _)) => Err(format!("file not available ({code}): {url}")),
         Err(error) => Err(format!("cannot reach {url}: {error}")),
     }
 }
@@ -117,7 +117,7 @@ pub fn still_available(urls: &[String]) -> Result<(), String> {
 /// marker. Only the first 2 MB are downloaded (a range request).
 pub fn sniff_type(url: &str) -> Option<&'static str> {
     use std::io::Read;
-    let response = ureq::get(url)
+    let response = crate::http::get(url)
         .set("User-Agent", USER_AGENT)
         .set("Range", "bytes=0-2097151")
         .timeout(Duration::from_secs(60))

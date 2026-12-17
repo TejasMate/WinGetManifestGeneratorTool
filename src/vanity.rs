@@ -588,13 +588,10 @@ pub fn live_sha256(url: &str) -> anyhow::Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     // 15 minutes for the whole file, but give up after 60 s without data.
-    let agent = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(900))
-        .timeout_read(std::time::Duration::from_secs(60))
-        .build();
-    let response = agent
-        .get(url)
+    let response = crate::http::get(url)
         .set("User-Agent", "winget-tool/0.1 (+live hash check)")
+        .timeout(std::time::Duration::from_secs(900))
+        .timeout_response(std::time::Duration::from_secs(60))
         .call()?;
     let mut reader = response.into_reader();
     let mut hasher = Sha256::new();

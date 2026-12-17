@@ -87,7 +87,7 @@ pub fn read_candidates(path: &Path) -> Result<Vec<Candidate>> {
 /// Seconds to wait after a 403/429. Primary limit: until
 /// `x-ratelimit-reset` (capped at 15 minutes). Secondary limit:
 /// `Retry-After`, else 60 seconds.
-pub fn rate_limit_wait(response: &ureq::Response) -> u64 {
+pub fn rate_limit_wait(response: &crate::http::Head) -> u64 {
     if response.header("x-ratelimit-remaining") == Some("0") {
         if let Some(reset) = response
             .header("x-ratelimit-reset")
@@ -113,7 +113,7 @@ enum JsonError {
 fn get_json(url: &str, token: Option<&str>) -> std::result::Result<serde_json::Value, JsonError> {
     let mut last = anyhow!("no attempt made");
     for attempt in 0..3u32 {
-        let mut request = ureq::get(url)
+        let mut request = crate::http::get(url)
             .set("User-Agent", USER_AGENT)
             .set("Accept", ACCEPT)
             .timeout(Duration::from_secs(30));
@@ -127,8 +127,8 @@ fn get_json(url: &str, token: Option<&str>) -> std::result::Result<serde_json::V
                     .context("parsing GitHub response")
                     .map_err(JsonError::Other);
             }
-            Err(ureq::Error::Status(404, _)) => return Err(JsonError::NotFound),
-            Err(ureq::Error::Status(code, response)) if code == 403 || code == 429 => {
+            Err(crate::http::Error::Status(404, _)) => return Err(JsonError::NotFound),
+            Err(crate::http::Error::Status(code, response)) if code == 403 || code == 429 => {
                 let wait = rate_limit_wait(&response);
                 eprintln!("  rate limited ({code}), sleeping {wait}s");
                 std::thread::sleep(Duration::from_secs(wait));

@@ -21,18 +21,18 @@ const USER_AGENT: &str = "winget-tool/0.1 (+release lookup)";
 fn get(url: &str, accept: &str) -> Result<String> {
     let mut last = anyhow!("no attempt");
     for attempt in 0..3u32 {
-        match ureq::get(url)
+        match crate::http::get(url)
             .set("User-Agent", USER_AGENT)
             .set("Accept", accept)
             .timeout(Duration::from_secs(30))
             .call()
         {
             Ok(response) => return Ok(response.into_string()?),
-            Err(ureq::Error::Status(404, _)) => return Err(anyhow!("not found (404): {url}")),
-            Err(ureq::Error::Status(code, _)) if code == 429 || code >= 500 => {
+            Err(crate::http::Error::Status(404, _)) => return Err(anyhow!("not found (404): {url}")),
+            Err(crate::http::Error::Status(code, _)) if code == 429 || code >= 500 => {
                 last = anyhow!("server error ({code}): {url}");
             }
-            Err(ureq::Error::Status(code, _)) => return Err(anyhow!("HTTP {code}: {url}")),
+            Err(crate::http::Error::Status(code, _)) => return Err(anyhow!("HTTP {code}: {url}")),
             Err(error) => last = anyhow!("cannot reach {url}: {error}"),
         }
         std::thread::sleep(Duration::from_secs(2 * u64::from(attempt + 1)));
