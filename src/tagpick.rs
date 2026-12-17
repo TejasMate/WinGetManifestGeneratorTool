@@ -15,9 +15,9 @@ use std::cmp::Ordering;
 const GENERIC_PREFIXES: [&str; 6] = ["", "v", "r", "rel", "release", "version"];
 
 /// Words that mark a prerelease or a build that is not a stable release.
-const UNSTABLE_WORDS: [&str; 15] = [
+const UNSTABLE_WORDS: [&str; 16] = [
     "alpha", "beta", "rc", "pre", "preview", "dev", "nightly", "canary", "snapshot", "insider",
-    "unstable", "test", "experimental", "edge", "next",
+    "unstable", "test", "experimental", "edge", "next", "prerelease",
 ];
 
 /// A tag chosen for one package.
@@ -170,10 +170,20 @@ fn with_style_prefix(body: &str, current: &str) -> String {
 
 /// Words after a version that only describe the build, not a different
 /// product: `v3.0.48-release`, `v1.0.2-windows`. Dropped from the version.
-const NEUTRAL_SUFFIXES: [&str; 12] = [
+const NEUTRAL_SUFFIXES: [&str; 15] = [
     "stable", "release", "final", "ga", "windows", "win", "win64", "win32", "x64", "x86", "amd64",
-    "msvc",
+    "msvc", "installer", "setup", "msi",
 ];
+
+/// Revision or build counters written after the version (`-r1`, `-build3`,
+/// `-m2`, `-p1`, `-u5`): part of the version, not a word.
+fn is_revision(word: &str) -> bool {
+    let letters: String = word.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+    let rest = &word[letters.len()..];
+    !rest.is_empty()
+        && rest.chars().all(|c| c.is_ascii_digit())
+        && ["r", "rev", "build", "b", "m", "p", "patch", "u", "update"].contains(&letters.as_str())
+}
 
 /// A trailing word after the version: `3.9.5-Wikivoyage` gives
 /// (`3.9.5`, `wikivoyage`). Only a separator followed by a word of two or
@@ -186,7 +196,7 @@ fn split_suffix(body: &str) -> (&str, Option<String>) {
     let is_word = word.len() >= 2
         && word.starts_with(|c: char| c.is_ascii_alphabetic())
         && word.chars().all(|c| c.is_ascii_alphanumeric());
-    if is_word && core.ends_with(|c: char| c.is_ascii_digit()) {
+    if is_word && core.ends_with(|c: char| c.is_ascii_digit()) && !is_revision(&word.to_ascii_lowercase()) {
         (core, Some(word.to_ascii_lowercase()))
     } else {
         (body, None)
@@ -206,7 +216,13 @@ enum Suffix {
 
 fn suffix_rule(word: &str, package_id: &str, current: &str) -> Suffix {
     let current_word = split_suffix(split_prefix(current).1).1;
-    if current_word.as_deref() == Some(word) {
+    // Prerelease words (`-beta3`, `-prerelease1`) are part of the version;
+    // whether a prerelease is acceptable was decided by the Unstable rule.
+    // A word WinGet already uses is kept, counter included (`-stable2`
+    // after `-stable1`).
+    let stem = |text: &str| text.trim_end_matches(|c: char| c.is_ascii_digit()).to_string();
+    let same_stem = current_word.as_deref().map(|current| stem(current) == stem(word)).unwrap_or(false);
+    if same_stem || is_unstable(word) {
         return Suffix::Keep;
     }
     let id: String = package_id
@@ -316,6 +332,11 @@ pub fn pick(tags: &[String], package_id: &str, current: &str, siblings_differ: b
             });
         }
     }
+    // A prerelease-channel package (current version is a prerelease)
+    // takes the newest tag, as its versions vary in style by nature.
+    if is_unstable(current) {
+        return best;
+    }
     best_fitting.or(best)
 }
 
@@ -366,7 +387,9 @@ pub fn fit_style(new: &str, current: &str) -> Result<String, String> {
         if new_parts > current_parts.len() {
             return Ok(new.to_string());
         }
-        // Pad only when WinGet's extra parts are all zero.
+        // Pad when WinGet's extra parts are all zero (`1.25.3131.0`);
+        // otherwise a plain dotted version with fewer parts is still fine
+        // (`3.3.1` -> `3.4`, `1.3.8.6` -> `1.4.0`).
         if current_parts[new_parts..].iter().all(|part| part.trim_start_matches('0').is_empty()) {
             let mut padded = new.to_string();
             for _ in new_parts..current_parts.len() {
@@ -374,10 +397,7 @@ pub fn fit_style(new: &str, current: &str) -> Result<String, String> {
             }
             return Ok(padded);
         }
-        return Err(format!(
-            "version style differs: WinGet uses {} parts ({current}), upstream gives {new}",
-            current_parts.len()
-        ));
+        return Ok(new.to_string());
     }
     Err(format!(
         "version style differs: WinGet has {current} ({current_style}), upstream gives {new} ({new_style})"
@@ -464,6 +484,17 @@ mod tests {
         assert_eq!(judge("v3.9.5-Wikivoyage", "Kiwix.KiwixJS", "3.9.3", false), Err(Reject::Component));
         // WinGet keeps the word itself: so do we.
         assert_eq!(judge("1.6-stable", "Euva.EUVA", "1.5-stable", false), Ok("1.6-stable".to_string()));
+        assert_eq!(judge("v3.0.2-stable2", "L.RobotRunner", "3.0.2-stable1", false), Ok("3.0.2-stable2".to_string()));
+        // Prerelease words stay in the version for prerelease packages.
+        assert_eq!(judge("0.1.44-beta", "Nuvio.NuvioDesktop", "0.1.43-alpha", false), Ok("0.1.44-beta".to_string()));
+        assert_eq!(judge("release-4.0.2-beta1", "GitHub.GitHubDesktop.Beta", "3.7.3-beta2", false), Ok("4.0.2-beta1".to_string()));
+        // ...and a beta channel takes the newest tag, not an older beta.
+        let beta = pick(&tags(&["v0.14.4", "v0.14.4b4"]), "ActivityWatch.ActivityWatch.Beta", "0.14.0b8", false).unwrap();
+        assert_eq!(beta.tag, "v0.14.4");
+        // Installer words describe the build; revision counters stay.
+        assert_eq!(judge("4.16.17-installer", "emoacht.Monitorian", "4.16.16", false), Ok("4.16.17".to_string()));
+        assert_eq!(judge("v26.10.9-r1", "Barkure.Orayo", "26.5.18-r2", false), Ok("26.10.9-r1".to_string()));
+        assert_eq!(judge("v4.2.0-linux", "Intercept.ProxyBridge", "4.1.0", false), Err(Reject::Component));
         // Letters glued to the version are not suffix words.
         assert_eq!(judge("1.2.4a", "A.B", "1.2.3a", false), Ok("1.2.4a".to_string()));
     }
@@ -499,7 +530,9 @@ mod tests {
         assert_eq!(fit_style("0.103.3501", "0.102.3101").unwrap(), "0.103.3501");
         assert_eq!(fit_style("2.1.1", "2.1").unwrap(), "2.1.1");
         assert!(fit_style("25.0.6+6", "25.0.5.256").is_err());
-        assert!(fit_style("1.3", "1.2.256").is_err());
+        assert_eq!(fit_style("1.3", "1.2.256").unwrap(), "1.3");
+        assert_eq!(fit_style("3.4", "3.3.1").unwrap(), "3.4");
+        assert_eq!(fit_style("1.4.0", "1.3.8.6").unwrap(), "1.4.0");
         assert!(fit_style("1.2.4-hotfix", "1.2.3").is_err());
         assert_eq!(fit_style("v1.3.0", "v1.2.0").unwrap(), "v1.3.0");
         assert_eq!(fit_style("2.0.0-beta.2", "2.0.0-beta.1").unwrap(), "2.0.0-beta.2");
