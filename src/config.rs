@@ -17,6 +17,7 @@
 //! pr_check = true              # skip when an open or merged PR has this version
 //! file_check = true            # HEAD each new installer, compare size with the current one
 //! max_size_change = 4.0        # allowed size factor either way
+//! recheck_hours = 24.0         # reuse a saved result for the same package and tag
 //!
 //! [apply]
 //! pause_seconds = 0            # wait between komac submissions
@@ -52,6 +53,9 @@ pub struct PlanConfig {
     /// Largest allowed size change, as a factor either way (4.0 = a quarter
     /// to four times the current file).
     pub max_size_change: f64,
+    /// Reuse a saved plan result for the same package and tag for this many
+    /// hours. Applies to both planned and skipped results.
+    pub recheck_hours: f64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -83,6 +87,7 @@ impl Default for PlanConfig {
             pr_check: true,
             file_check: true,
             max_size_change: 4.0,
+            recheck_hours: 24.0,
         }
     }
 }

@@ -53,6 +53,15 @@ CREATE TABLE IF NOT EXISTS repo_versions (
     repo     TEXT PRIMARY KEY,
     versions TEXT
 );
+CREATE TABLE IF NOT EXISTS plan_results (
+    package_id    TEXT,
+    tag           TEXT,
+    status        TEXT,
+    item          TEXT,
+    reason        TEXT,
+    checked_epoch REAL,
+    PRIMARY KEY (package_id, tag)
+);
 CREATE TABLE IF NOT EXISTS apply_runs (
     run_id      INTEGER PRIMARY KEY AUTOINCREMENT,
     plan        TEXT,
@@ -493,6 +502,28 @@ impl State {
             "INSERT OR REPLACE INTO pr_search_cache (repo, package_lower, body, checked_epoch) VALUES (?, ?, ?, ?)",
             params![repo, package_lower, body, crate::now_epoch()],
         );
+    }
+
+    /// Saved plan result for one package and tag: (status, item JSON,
+    /// reason, checked epoch).
+    pub fn plan_result(&self, package_id: &str, tag: &str) -> Option<(String, String, String, f64)> {
+        self.connection
+            .query_row(
+                "SELECT status, COALESCE(item, ''), COALESCE(reason, ''), checked_epoch \
+                 FROM plan_results WHERE package_id = ? AND tag = ?",
+                params![package_id.to_ascii_lowercase(), tag],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .ok()
+    }
+
+    pub fn save_plan_result(&self, package_id: &str, tag: &str, status: &str, item: &str, reason: &str) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO plan_results (package_id, tag, status, item, reason, checked_epoch) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+            params![package_id.to_ascii_lowercase(), tag, status, item, reason, crate::now_epoch()],
+        )?;
+        Ok(())
     }
 
     pub fn start_apply_run(&self, plan: &str, dry_run: bool) -> Result<i64> {

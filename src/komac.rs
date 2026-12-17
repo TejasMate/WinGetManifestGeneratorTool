@@ -212,18 +212,70 @@ pub fn fetch_release(repo: &str, tag: &str, token: Option<&str>, delay: Duration
 }
 
 /// Build the plan. Returns the items and the candidates left out.
+/// A failure that may pass on the next try: not saved, so it is retried.
+fn is_transient(reason: &str) -> bool {
+    reason.starts_with("release lookup failed")
+        || reason.starts_with("PR check failed")
+        || reason.contains("cannot reach")
+        || reason.contains("rate limited")
+}
+
+/// Build the plan. Returns the items and the candidates left out.
+///
+/// With `cache`, a saved result for the same package and tag younger than
+/// `recheck_hours` is reused without network calls, so a scheduled run only
+/// checks new candidates. The plan still lists every current item.
 pub fn build_plan_with_options(
     candidates: &[Candidate],
     token: Option<&str>,
     options: PlanOptions,
+    cache: Option<&crate::state::State>,
 ) -> (Vec<PlanItem>, Vec<Skipped>) {
     let mut items = Vec::new();
     let mut skipped = Vec::new();
     let limit = options.limit.unwrap_or(usize::MAX);
+    let max_checks = options.max_checks.unwrap_or(usize::MAX);
+    let fresh_seconds = options.settings.recheck_hours * 3600.0;
     let total = candidates.len();
+    let (mut checked, mut reused, mut deferred) = (0usize, 0usize, 0usize);
     for (index, candidate) in candidates.iter().enumerate() {
         if items.len() >= limit {
             break;
+        }
+        let tag = candidate.tag().to_string();
+        let skip = |reason: String| Skipped {
+            package_id: candidate.package_id.clone(),
+            repo: candidate.repo.clone(),
+            tag: tag.clone(),
+            reason,
+        };
+
+        // Saved result from an earlier run.
+        let saved = cache
+            .filter(|_| options.resolve_urls && !options.force)
+            .and_then(|state| state.plan_result(&candidate.package_id, &tag))
+            .filter(|(_, _, _, at)| crate::now_epoch() - at < fresh_seconds);
+        if let Some((status, item_json, reason, _)) = saved {
+            if status == "planned" {
+                if let Ok(item) = serde_json::from_str::<PlanItem>(&item_json) {
+                    reused += 1;
+                    items.push(item);
+                    continue;
+                }
+            } else {
+                reused += 1;
+                skipped.push(skip(reason));
+                continue;
+            }
+        }
+
+        if options.resolve_urls && checked >= max_checks {
+            deferred += 1;
+            skipped.push(skip("deferred: not checked yet (max-checks reached this run)".into()));
+            continue;
+        }
+        if options.resolve_urls {
+            checked += 1;
         }
         match crate::candidate::check(candidate, token, &options) {
             Ok(item) => {
@@ -234,24 +286,25 @@ pub fn build_plan_with_options(
                     item.version,
                     item.urls.len()
                 );
+                if let (Some(state), true) = (cache, options.resolve_urls) {
+                    if let Ok(json) = serde_json::to_string(&item) {
+                        let _ = state.save_plan_result(&candidate.package_id, &tag, "planned", &json, "");
+                    }
+                }
                 items.push(item);
             }
             Err(reason) => {
-                eprintln!(
-                    "[{}/{total}] skip {} {}: {reason}",
-                    index + 1,
-                    candidate.package_id,
-                    candidate.tag()
-                );
-                skipped.push(Skipped {
-                    package_id: candidate.package_id.clone(),
-                    repo: candidate.repo.clone(),
-                    tag: candidate.tag().to_string(),
-                    reason,
-                });
+                eprintln!("[{}/{total}] skip {} {tag}: {reason}", index + 1, candidate.package_id);
+                if let (Some(state), true) = (cache, options.resolve_urls) {
+                    if !is_transient(&reason) {
+                        let _ = state.save_plan_result(&candidate.package_id, &tag, "skipped", "", &reason);
+                    }
+                }
+                skipped.push(skip(reason));
             }
         }
     }
+    eprintln!("plan: {checked} checked now, {reused} reused from earlier runs, {deferred} deferred to the next run");
     (items, skipped)
 }
 

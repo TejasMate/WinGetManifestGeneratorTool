@@ -256,6 +256,15 @@ enum Command {
         /// Do not search winget-pkgs for an existing PR with this version
         #[arg(long)]
         no_pr_check: bool,
+        /// State database, for saved plan results. Default: `db` in the config file
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// Check at most N candidates over the network; the rest wait for the next run
+        #[arg(long)]
+        max_checks: Option<usize>,
+        /// Ignore saved plan results and check every candidate again
+        #[arg(long)]
+        force: bool,
     },
 
     /// Find duplicate installer URLs with different hashes across versions
@@ -1566,6 +1575,9 @@ fn main() -> Result<()> {
             token_env,
             allow_prerelease,
             no_pr_check,
+            db,
+            max_checks,
+            force,
         } => {
             let repo_root = root(repo_root);
             let config = settings();
@@ -1584,10 +1596,34 @@ fn main() -> Result<()> {
                     "warning: without --urls the commands have no installer URLs; komac update needs --urls, so apply will skip them"
                 );
             }
-            let current = if urls {
-                current_manifests_for(&candidates, &repo_root)
-            } else {
-                HashMap::new()
+            // Saved results only matter when URLs are resolved.
+            let cache = if urls { Some(State::open(&db_path(db))?) } else { None };
+            let current = match &cache {
+                // The index already knows each package's newest manifest.
+                Some(state) => {
+                    let wanted: std::collections::HashSet<String> = candidates
+                        .iter()
+                        .map(|candidate| candidate.package_id.to_ascii_lowercase())
+                        .collect();
+                    let from_index: HashMap<String, komac::CurrentManifest> = state
+                        .cached_index()?
+                        .into_iter()
+                        .filter(|package| wanted.contains(&package.package_id.to_ascii_lowercase()))
+                        .filter_map(|package| {
+                            let text = std::fs::read_to_string(&package.manifest_path).ok()?;
+                            Some((
+                                package.package_id.to_ascii_lowercase(),
+                                (package.winget_version, assets::parse_current(&text)),
+                            ))
+                        })
+                        .collect();
+                    if from_index.is_empty() {
+                        current_manifests_for(&candidates, &repo_root)
+                    } else {
+                        from_index
+                    }
+                }
+                None => HashMap::new(),
             };
             let mut plan_settings = config.plan.clone();
             plan_settings.allow_prerelease |= allow_prerelease;
@@ -1603,7 +1639,10 @@ fn main() -> Result<()> {
                     current,
                     settings: plan_settings,
                     target_repo: config.target_repo.clone(),
+                    max_checks,
+                    force,
                 },
+                cache.as_ref(),
             );
             let (json_path, text_path) = komac::write_plan(&items, &out)?;
             let skipped_path = komac::write_skipped(&skipped, &out)?;

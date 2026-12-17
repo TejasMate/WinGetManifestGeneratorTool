@@ -96,6 +96,11 @@ pub struct PlanOptions {
     pub current: HashMap<String, CurrentManifest>,
     pub settings: crate::config::PlanConfig,
     pub target_repo: String,
+    /// Check at most this many candidates over the network this run; the
+    /// rest wait for the next run. Reused results do not count.
+    pub max_checks: Option<usize>,
+    /// Ignore saved plan results and check everything again.
+    pub force: bool,
 }
 
 pub fn komac_command(package_id: &str, version: &str, urls: &[String]) -> String {

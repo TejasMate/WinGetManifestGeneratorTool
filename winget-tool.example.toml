@@ -14,6 +14,7 @@ allow_prerelease = false             # GitHub's prerelease flag
 pr_check = true                      # skip when an open or merged PR has this version
 file_check = true                    # HEAD each new installer, compare size with the current one
 max_size_change = 4.0                # allowed size factor either way (quarter to 4x)
+recheck_hours = 24.0                 # reuse a saved plan result for the same package and tag
 
 [apply]
 pause_seconds = 0                    # wait between komac submissions

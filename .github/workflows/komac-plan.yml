@@ -1,0 +1,114 @@
+# Every 3 hours: find packages behind upstream, check them, and publish the
+# komac commands. Nothing is submitted and nothing is committed: you review
+# the commands and run them from your own machine (as in the 2024 pipeline).
+#
+# Output: the run page summary (commands) and the `komac-plan-<n>` artifact
+# (komac_plan.json/.txt, komac_skipped.csv, debug_all_packages.csv).
+# Safest local run: download the artifact, then
+#   winget-tool apply --plan komac_plan.json        (dry run)
+#   winget-tool apply --plan komac_plan.json --yes  (re-checks PRs and files first)
+
+name: Komac commands
+
+on:
+  schedule:
+    - cron: "0 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      max_checks:
+        description: "Candidates to check over the network this run"
+        default: "300"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: komac-plan
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Clone winget-pkgs
+        run: git clone --depth=1 --quiet https://github.com/microsoft/winget-pkgs.git ../winget-pkgs
+
+      # State (tag lists, ETags, saved plan results) carries over between
+      # runs, so each run only checks what is new.
+      - name: Restore state
+        uses: actions/cache/restore@v4
+        with:
+          path: data/upstream_state.db
+          key: winget-state-${{ github.run_id }}
+          restore-keys: winget-state-
+
+      - name: Sweep (no API quota)
+        # A non-zero exit here only means some repositories could not be
+        # read; the CSV is still written, so later steps go on.
+        run: ./target/release/winget-tool sweep --output data/UpstreamNewer.csv || echo "::warning::sweep reported failed repositories"
+
+      - name: Plan (checks only, never submits)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./target/release/winget-tool plan --csv data/UpstreamNewer.csv --urls --max-checks ${{ inputs.max_checks || '300' }}
+
+      - name: Debug CSV
+        if: always()
+        run: ./target/release/winget-tool debug-csv || true
+
+      - name: Save state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/upstream_state.db
+          key: winget-state-${{ github.run_id }}
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Komac commands (not submitted)"
+            echo
+            echo "Review, then run from your machine. Safer: download the artifact and run"
+            echo "\`winget-tool apply --plan komac_plan.json\` (dry run), then add \`--yes\`;"
+            echo "it checks for new PRs and missing files again right before komac."
+            echo
+            if [ -s data/komac_plan.txt ]; then
+              echo "**$(grep -c . data/komac_plan.txt) command(s)**"
+              echo '```'
+              cat data/komac_plan.txt
+              echo '```'
+            else
+              echo "No commands this run."
+            fi
+            if [ -f data/komac_skipped.csv ]; then
+              echo
+              echo "### Skipped, by reason"
+              echo '```'
+              tail -n +2 data/komac_skipped.csv | awk -F, '{print $4}' | sed -E 's/:.*//' | sort | uniq -c | sort -rn | head -20
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: komac-plan-${{ github.run_number }}
+          path: |
+            data/komac_plan.txt
+            data/komac_plan.json
+            data/komac_skipped.csv
+            data/debug_all_packages.csv
+            data/UpstreamNewer.csv
+          if-no-files-found: warn
+          retention-days: 14

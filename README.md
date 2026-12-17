@@ -59,6 +59,20 @@ VanityUrl, PlanStatus, PlanDetail, Stage, Reason`
 stopped there. It reads only the database from the last `sweep` and, if
 present, `data/komac_plan.json` / `data/komac_skipped.csv`.
 
+## Scheduled run (every 3 hours)
+
+[`.github/workflows/komac-plan.yml`](.github/workflows/komac-plan.yml) runs
+`sweep`, `plan --urls` and `debug-csv` every 3 hours on GitHub Actions. It
+**never submits pull requests and never commits**: it publishes the checked
+komac commands on the run page and as an artifact, and you run them from
+your own machine after review.
+
+The state database travels between runs in the Actions cache. Saved plan
+results are reused for `recheck_hours` (default 24), so a run only checks new
+candidates; `--max-checks` (300 per run) spreads a large backlog over several
+runs. Locally, the same reuse applies to `plan --urls`; `--force` checks
+everything again.
+
 ## Configuration
 
 Optional `winget-tool.toml` in the working folder (or `--config <file>`);
