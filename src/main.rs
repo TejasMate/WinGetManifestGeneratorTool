@@ -8,6 +8,7 @@ mod candidate;
 mod config;
 mod debugcsv;
 mod extra_sources;
+mod filecheck;
 mod fetch;
 mod filelist;
 mod index;
@@ -625,7 +626,12 @@ fn load_index(
         }
     }
     let packages = index::scan(&repo_root.join("manifests"))?;
-    state.save_index(&packages)?;
+    let (removed_packages, removed_repos) = state.save_index(&packages)?;
+    if removed_packages + removed_repos > 0 {
+        eprintln!(
+            "index: removed {removed_packages} package(s) no longer in winget-pkgs and {removed_repos} unused cached repo(s)"
+        );
+    }
     stamp_cache(state, "index_commit", commit);
     let _ = state.set_meta("index_sources_v2", "1");
     Ok((packages, false))
@@ -1148,7 +1154,10 @@ fn cmd_sweep(
                 package_id: package.package_id.clone(),
                 repo: repo.clone(),
                 winget_version: package.winget_version.clone(),
-                upstream_version: picked.version,
+                // Padded to WinGet's style when that is safe (`1.2.3` ->
+                // `1.2.3.0`); a style that does not fit is caught in plan.
+                upstream_version: tagpick::fit_style(&picked.version, &package.winget_version)
+                    .unwrap_or(picked.version),
                 upstream_tag: picked.tag,
                 detection: if due_set.contains(repo.as_str()) {
                     "swept".to_string()
@@ -1259,7 +1268,8 @@ fn cmd_sweep(
                         package_id: package.package_id.clone(),
                         repo: repo.to_string(),
                         winget_version: package.winget_version.clone(),
-                        upstream_version: clean,
+                        upstream_version: tagpick::fit_style(&clean, &package.winget_version)
+                            .unwrap_or(clean),
                         upstream_tag: upstream,
                         detection: "extra-source".to_string(),
                         checked_at: now_iso(),

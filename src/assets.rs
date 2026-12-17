@@ -58,6 +58,8 @@ pub struct MatchResult {
     pub unmatched: Vec<String>,
     /// Distinct current installer URLs.
     pub needed: usize,
+    /// For each entry of `urls`, the current installer URL it replaces.
+    pub replaces: Vec<String>,
 }
 
 impl MatchResult {
@@ -332,6 +334,7 @@ pub fn match_assets(
             Some(index) => {
                 used.insert(index);
                 result.urls.push(candidates[index].0.clone());
+                result.replaces.push(installer.url.clone());
             }
             None => result.unmatched.push(installer.url.clone()),
         }

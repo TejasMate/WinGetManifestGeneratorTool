@@ -234,8 +234,17 @@ impl State {
         Ok(packages)
     }
 
-    pub fn save_index(&self, packages: &[PackageRef]) -> Result<()> {
+    /// Replace the index with this scan. Packages that left winget-pkgs are
+    /// removed, and so are cached repositories and extra-source results no
+    /// remaining package uses. Returns (packages removed, repos removed).
+    pub fn save_index(&self, packages: &[PackageRef]) -> Result<(usize, usize)> {
         let transaction = self.connection.unchecked_transaction()?;
+        let before: Vec<String> = {
+            let mut statement = transaction.prepare("SELECT package_id FROM package_index")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        transaction.execute("DELETE FROM package_index", [])?;
         {
             let mut statement = transaction.prepare(
                 "INSERT OR REPLACE INTO package_index \
@@ -251,12 +260,58 @@ impl State {
                 ])?;
             }
         }
+        // Count packages that disappeared (ids, case-insensitive).
+        let kept: std::collections::HashSet<String> = packages
+            .iter()
+            .map(|package| package.package_id.to_ascii_lowercase())
+            .collect();
+        let removed_packages = before
+            .iter()
+            .filter(|id| !kept.contains(&id.to_ascii_lowercase()))
+            .count();
+        let removed_repos = transaction.execute(
+            "DELETE FROM repos WHERE repo NOT IN \
+             (SELECT DISTINCT github_repo FROM package_index WHERE github_repo <> '')",
+            [],
+        )?;
+        transaction.execute(
+            "DELETE FROM repo_versions WHERE repo NOT IN (SELECT repo FROM repos)",
+            [],
+        )?;
+        // Extra-source cache keys look like `extra:<id lower>:<source>` and
+        // `...:at`. Drop the ones whose package/source pair is gone.
+        let live: std::collections::HashSet<String> = packages
+            .iter()
+            .filter(|package| !package.extra_source.is_empty())
+            .map(|package| {
+                format!(
+                    "extra:{}:{}",
+                    package.package_id.to_ascii_lowercase(),
+                    package.extra_source
+                )
+            })
+            .collect();
+        let extra_keys: Vec<String> = {
+            let mut statement =
+                transaction.prepare("SELECT key FROM meta WHERE key LIKE 'extra:%'")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        {
+            let mut delete = transaction.prepare("DELETE FROM meta WHERE key = ?")?;
+            for key in extra_keys {
+                let base = key.strip_suffix(":at").unwrap_or(&key);
+                if !live.contains(base) {
+                    delete.execute(params![key])?;
+                }
+            }
+        }
         transaction.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('index_built_at', datetime('now'))",
             [],
         )?;
         transaction.commit()?;
-        Ok(())
+        Ok((removed_packages, removed_repos))
     }
 
     pub fn repo_state(&self) -> Result<HashMap<String, RepoState>> {
@@ -533,5 +588,56 @@ impl State {
         }
         transaction.commit()?;
         Ok(inserted)
+    }
+}
+
+#[cfg(test)]
+mod index_cleanup_tests {
+    use super::*;
+
+    fn package(id: &str, repo: &str, extra: &str) -> PackageRef {
+        PackageRef {
+            package_id: id.to_string(),
+            winget_version: "1.0".to_string(),
+            github_repo: repo.to_string(),
+            manifest_path: PathBuf::from("x"),
+            extra_source: extra.to_string(),
+        }
+    }
+
+    #[test]
+    fn rebuild_removes_gone_packages_repos_and_extra_cache() {
+        let dir = std::env::temp_dir().join(format!("wt-index-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("index.db");
+        let _ = std::fs::remove_file(&db);
+        let state = State::open(&db).unwrap();
+        state
+            .save_index(&[
+                package("A.App", "a/app", ""),
+                package("B.Gone", "b/gone", ""),
+                package("C.Lab", "", "gitlab:https://gitlab.com/c/lab/x.exe"),
+            ])
+            .unwrap();
+        for repo in ["a/app", "b/gone"] {
+            let mut outcome = crate::fetch::FetchOutcome::new_for_test(repo);
+            outcome.upstream = Some("2.0".to_string());
+            outcome.versions = vec!["v2.0".to_string()];
+            state.record(&outcome).unwrap();
+        }
+        state.set_meta("extra:c.lab:gitlab:https://gitlab.com/c/lab/x.exe", "2.0").unwrap();
+        state.set_meta("extra:c.lab:gitlab:https://gitlab.com/c/lab/x.exe:at", "1").unwrap();
+
+        // Next scan: B and C left winget-pkgs, D is new.
+        let (packages, repos) = state
+            .save_index(&[package("A.App", "a/app", ""), package("D.New", "", "")])
+            .unwrap();
+        assert_eq!((packages, repos), (2, 1));
+        assert_eq!(state.cached_index().unwrap().len(), 2);
+        let repo_state = state.repo_state().unwrap();
+        assert!(repo_state.contains_key("a/app") && !repo_state.contains_key("b/gone"));
+        assert!(state.get_meta("extra:c.lab:gitlab:https://gitlab.com/c/lab/x.exe").unwrap().is_none());
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -7,6 +7,7 @@
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 pub use crate::candidate::{CurrentManifest, PlanOptions};
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -142,25 +143,37 @@ fn get_json(url: &str, token: Option<&str>) -> std::result::Result<serde_json::V
 #[derive(Debug, Clone, Default)]
 pub struct Release {
     pub assets: Vec<String>,
+    /// Size in bytes and upload state (`uploaded`, `open`) per asset URL.
+    pub asset_info: HashMap<String, (u64, String)>,
     pub prerelease: bool,
     pub draft: bool,
     pub published_at: Option<String>,
 }
 
 fn release_from(value: &serde_json::Value) -> Release {
-    let assets = value
+    let mut assets = Vec::new();
+    let mut asset_info = HashMap::new();
+    for asset in value
         .get("assets")
         .and_then(|assets| assets.as_array())
-        .map(|assets| {
-            assets
-                .iter()
-                .filter_map(|asset| asset.get("browser_download_url")?.as_str())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
+        .into_iter()
+        .flatten()
+    {
+        let Some(url) = asset.get("browser_download_url").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let size = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+        let state = asset
+            .get("state")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        asset_info.insert(url.to_string(), (size, state));
+        assets.push(url.to_string());
+    }
     Release {
         assets,
+        asset_info,
         prerelease: value.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false),
         draft: value.get("draft").and_then(|v| v.as_bool()).unwrap_or(false),
         published_at: value

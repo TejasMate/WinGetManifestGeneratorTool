@@ -202,6 +202,19 @@ pub fn write(
             )
         };
 
+        // Version style: padded when safe, else the package needs review.
+        let mut fitted_version = String::new();
+        if let Some(found) = &picked {
+            match tagpick::fit_style(&found.version, &package.winget_version) {
+                Ok(fitted) => fitted_version = fitted,
+                Err(why) => {
+                    fitted_version = found.version.clone();
+                    stage = "review";
+                    reason = why;
+                }
+            }
+        }
+
         let (plan_status, plan_detail) = plan.get(&lower).cloned().unwrap_or_default();
         if stage == "behind" && !plan_status.is_empty() {
             if plan_status == "planned" {
@@ -214,9 +227,8 @@ pub fn write(
         }
         *stages.entry(stage.to_string()).or_default() += 1;
 
-        let (picked_tag, picked_version) = picked
-            .map(|p| (p.tag, p.version))
-            .unwrap_or_default();
+        let picked_tag = picked.map(|p| p.tag).unwrap_or_default();
+        let picked_version = fitted_version;
         writer.write_record([
             package.package_id.as_str(),
             package.winget_version.as_str(),
@@ -242,6 +254,6 @@ pub fn write(
     }
     writer.flush()?;
     let mut counts: Vec<(String, usize)> = stages.into_iter().collect();
-    counts.sort_by(|a, b| b.1.cmp(&a.1));
+    counts.sort_by_key(|entry| std::cmp::Reverse(entry.1));
     Ok((packages.len(), counts))
 }

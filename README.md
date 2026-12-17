@@ -13,9 +13,9 @@ are in [`legacy/python-v0/`](legacy/python-v0/).
 
 | Stage | Command | Network | What it does |
 |---|---|---|---|
-| Index | `index` | none | Reads the newest installer manifest of every package in a local winget-pkgs clone and finds its source (GitHub repo, GitLab, Gitea/Forgejo/Codeberg, Bitbucket, SourceForge, SourceHut, `latest.yml`). |
+| Index | `index` | none | Reads the newest installer manifest of every package in a local winget-pkgs clone (packages that left winget-pkgs are dropped) and finds its source (GitHub repo, GitLab, Gitea/Forgejo/Codeberg, Bitbucket, SourceForge, SourceHut, `latest.yml`). |
 | Sweep | `sweep` | no API quota | Gets every repository's tags from the public releases feed (ETag cached) or `git ls-remote`, and picks a tag **per package**: prereleases, other components (`sdk-v5.0`), other major lines and other numbering schemes are rejected. |
-| Plan | `plan --urls` | GitHub API | Shared candidate check: release flags (draft, prerelease, age), one-to-one match of the new release's files to the current installers, current-URL reuse, and a search for an existing update PR. Writes `komac_plan.json` and `komac_skipped.csv` (reason per package). |
+| Plan | `plan --urls` | GitHub API | Shared candidate check: version style (padded to WinGet's style when safe, else review), release flags (draft, prerelease, age), one-to-one match of the new release's files to the current installers, file check (fully uploaded, reachable, size close to the current file), current-URL reuse, and a search for an existing update PR. Writes `komac_plan.json` and `komac_skipped.csv` (reason per package). |
 | Apply | `apply` | komac | Dry run unless `--yes`. Checks each item again right before komac runs, shows komac's output live, and records every result in SQLite so a rerun resumes. |
 | Debug | `debug-csv` | none | One CSV row per package with every stage's result. See below. |
 
@@ -55,7 +55,7 @@ UpstreamLatestRaw, UpstreamTag, UpstreamVersion, Behind, TagFilter,
 VanityUrl, PlanStatus, PlanDetail, Stage, Reason`
 
 `Stage` is how far the package got (`index`, `fetch`, `up-to-date`,
-`filtered`, `behind`, `plan-skipped`, `planned`) and `Reason` says why it
+`filtered`, `review`, `behind`, `plan-skipped`, `planned`) and `Reason` says why it
 stopped there. It reads only the database from the last `sweep` and, if
 present, `data/komac_plan.json` / `data/komac_skipped.csv`.
 

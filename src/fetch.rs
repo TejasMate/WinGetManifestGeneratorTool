@@ -25,6 +25,11 @@ pub struct FetchOutcome {
 }
 
 impl FetchOutcome {
+    #[cfg(test)]
+    pub fn new_for_test(repo: &str) -> Self {
+        Self::new(repo)
+    }
+
     fn new(repo: &str) -> Self {
         Self {
             repo: repo.to_string(),

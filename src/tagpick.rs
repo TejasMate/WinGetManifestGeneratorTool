@@ -211,6 +211,66 @@ pub fn major_of(current: &str) -> Option<String> {
     major(split_prefix(current).1)
 }
 
+/// Separator and letter layout of a version: digits become `9`, letters
+/// `a`. `25.0.5.256` gives `9.9.9.9`, `25.0.6+6` gives `9.9.9+9`.
+fn style_of(version: &str) -> String {
+    let mut out = String::new();
+    for c in version.chars() {
+        let class = if c.is_ascii_digit() {
+            '9'
+        } else if c.is_ascii_alphabetic() {
+            'a'
+        } else {
+            c
+        };
+        if out.ends_with(class) && (class == '9' || class == 'a') {
+            continue;
+        }
+        out.push(class);
+    }
+    out
+}
+
+/// Fit a new version to the style of the current WinGet version.
+///
+/// - Same layout: kept as is.
+/// - WinGet pads with zero parts (`1.25.3131.0`) and upstream does not
+///   (`1.26.3133`): padded to `1.26.3133.0`.
+/// - Upstream has more dot parts (`2.1` to `2.1.1`): kept, that is normal.
+/// - Anything else (`25.0.5.256` against `25.0.6+6`, `1.2.3` against
+///   `1.2.4-hotfix`): an error, so the package goes to review instead of
+///   being submitted in a style WinGet has never used for it.
+pub fn fit_style(new: &str, current: &str) -> Result<String, String> {
+    let new_style = style_of(new);
+    let current_style = style_of(current);
+    if new_style == current_style {
+        return Ok(new.to_string());
+    }
+    let dotted = |style: &str| style.chars().all(|c| c == '9' || c == '.');
+    if dotted(&new_style) && dotted(&current_style) {
+        let new_parts = new.split('.').count();
+        let current_parts: Vec<&str> = current.split('.').collect();
+        if new_parts > current_parts.len() {
+            return Ok(new.to_string());
+        }
+        // Pad only when WinGet's extra parts are all zero.
+        if current_parts[new_parts..].iter().all(|part| part.trim_start_matches('0').is_empty()) {
+            let mut padded = new.to_string();
+            for _ in new_parts..current_parts.len() {
+                padded.push_str(".0");
+            }
+            return Ok(padded);
+        }
+        return Err(format!(
+            "version style differs: WinGet uses {} parts ({current}), upstream gives {new}",
+            current_parts.len()
+        ));
+    }
+    Err(format!(
+        "version style differs: WinGet has {current} ({current_style}), upstream gives {new} ({new_style})"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,6 +337,18 @@ mod tests {
         assert_eq!(picked.tag, "v1.10.0");
         assert_eq!(picked.version, "1.10.0");
         assert_eq!(pick(&tags(&["v1.8.0"]), "Foo.App", "1.9.0", false), None);
+    }
+
+    #[test]
+    fn fits_version_style() {
+        assert_eq!(fit_style("1.26.3133", "1.25.3131.0").unwrap(), "1.26.3133.0");
+        assert_eq!(fit_style("0.103.3501", "0.102.3101").unwrap(), "0.103.3501");
+        assert_eq!(fit_style("2.1.1", "2.1").unwrap(), "2.1.1");
+        assert!(fit_style("25.0.6+6", "25.0.5.256").is_err());
+        assert!(fit_style("1.3", "1.2.256").is_err());
+        assert!(fit_style("1.2.4-hotfix", "1.2.3").is_err());
+        assert_eq!(fit_style("v1.3.0", "v1.2.0").unwrap(), "v1.3.0");
+        assert_eq!(fit_style("2.0.0-beta.2", "2.0.0-beta.1").unwrap(), "2.0.0-beta.2");
     }
 
     #[test]

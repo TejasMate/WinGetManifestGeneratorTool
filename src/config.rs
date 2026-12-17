@@ -15,6 +15,8 @@
 //! min_release_age_hours = 0.0  # skip releases younger than this (assets still uploading)
 //! allow_prerelease = false     # GitHub's prerelease flag
 //! pr_check = true              # skip when an open or merged PR has this version
+//! file_check = true            # HEAD each new installer, compare size with the current one
+//! max_size_change = 4.0        # allowed size factor either way
 //!
 //! [apply]
 //! pause_seconds = 0            # wait between komac submissions
@@ -45,6 +47,11 @@ pub struct PlanConfig {
     pub min_release_age_hours: f64,
     pub allow_prerelease: bool,
     pub pr_check: bool,
+    /// HEAD each new installer and compare its size with the current one.
+    pub file_check: bool,
+    /// Largest allowed size change, as a factor either way (4.0 = a quarter
+    /// to four times the current file).
+    pub max_size_change: f64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -74,6 +81,8 @@ impl Default for PlanConfig {
             min_release_age_hours: 0.0,
             allow_prerelease: false,
             pr_check: true,
+            file_check: true,
+            max_size_change: 4.0,
         }
     }
 }

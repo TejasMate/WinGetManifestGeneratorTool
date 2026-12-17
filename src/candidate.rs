@@ -19,6 +19,13 @@ pub struct Checks {
     /// Matched over needed installers, for example `3/3`.
     pub assets: String,
     pub current_urls: bool,
+    /// New files exist, are fully uploaded and have a plausible size.
+    /// Missing in plans made before this check: such plans must be redone.
+    #[serde(default)]
+    pub files: bool,
+    /// The version matches the style WinGet uses for this package.
+    #[serde(default)]
+    pub version_style: bool,
     /// When the update-PR search ran; `None` when it was turned off.
     pub pr_checked_at: Option<String>,
     pub checked_at: String,
@@ -32,7 +39,7 @@ impl Checks {
             .split_once('/')
             .map(|(got, need)| got == need && need != "0")
             .unwrap_or(false);
-        self.tag && self.release && assets_ok
+        self.tag && self.release && assets_ok && self.files && self.version_style
     }
 }
 
@@ -52,6 +59,9 @@ pub fn verify_before_submit(
     }
     if item.urls.is_empty() {
         return Err("no installer URLs".into());
+    }
+    if settings.file_check {
+        crate::filecheck::still_available(&item.urls)?;
     }
     if settings.pr_check {
         let hits = crate::prcheck::update_prs(target_repo, &item.package_id, &item.version, token)
@@ -110,6 +120,8 @@ pub fn check(
     let tag = candidate.tag().to_string();
     let version = crate::tagpick::judge(&tag, &candidate.package_id, &candidate.winget_version, false)
         .map_err(|reason| format!("tag filter: {reason:?}"))?;
+    let version = crate::tagpick::fit_style(&version, &candidate.winget_version)
+        .map_err(|why| format!("review: {why}"))?;
 
     if !options.resolve_urls {
         return Ok(crate::komac::PlanItem {
@@ -190,6 +202,17 @@ pub fn check(
         }
     }
 
+    if options.settings.file_check {
+        let pairs: Vec<(String, String)> = matched
+            .urls
+            .iter()
+            .cloned()
+            .zip(matched.replaces.iter().cloned())
+            .collect();
+        crate::filecheck::check(&pairs, &release.asset_info, options.settings.max_size_change)
+            .map_err(|why| format!("file check: {why}"))?;
+    }
+
     let (matched_count, matched_needed) = (matched.urls.len(), matched.needed);
     let mut pr_checked_at = None;
     if options.settings.pr_check {
@@ -221,6 +244,9 @@ pub fn check(
             release: true,
             assets: format!("{}/{}", matched_count, matched_needed),
             current_urls: options.check_current_urls,
+            // Off by config counts as accepted, like pr_check.
+            files: true,
+            version_style: true,
             pr_checked_at,
             checked_at: crate::now_iso(),
         }),

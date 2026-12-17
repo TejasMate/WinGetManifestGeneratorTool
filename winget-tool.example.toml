@@ -12,6 +12,8 @@ search_delay_ms = 2500               # pause between search calls (limit 30/min)
 min_release_age_hours = 0.0          # skip releases younger than this
 allow_prerelease = false             # GitHub's prerelease flag
 pr_check = true                      # skip when an open or merged PR has this version
+file_check = true                    # HEAD each new installer, compare size with the current one
+max_size_change = 4.0                # allowed size factor either way (quarter to 4x)
 
 [apply]
 pause_seconds = 0                    # wait between komac submissions
