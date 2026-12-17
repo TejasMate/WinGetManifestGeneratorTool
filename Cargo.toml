@@ -1,8 +1,14 @@
 [package]
-name = "winget-tool"
+name = "pkgscout"
 version = "0.1.0"
 edition = "2021"
-description = "Zero-quota upstream version fetcher and WinGet manifest planner"
+description = "Finds WinGet packages with newer upstream releases and turns the safe ones into komac update commands"
+authors = ["Tejas Mate"]
+license = "GPL-3.0-or-later"
+repository = "https://github.com/TejasMate/PkgScout"
+readme = "README.md"
+keywords = ["winget", "komac", "windows", "package-manager", "automation"]
+categories = ["command-line-utilities"]
 
 [dependencies]
 anyhow = "1"

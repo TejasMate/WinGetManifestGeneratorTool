@@ -9,8 +9,8 @@
 # - one issue labelled `komac-commands`, updated every run; a comment that
 #   mentions the repository owner is added when there are new commands
 # Safest local run: download the artifact, then
-#   winget-tool apply --plan komac_plan_new.json        (dry run)
-#   winget-tool apply --plan komac_plan_new.json --yes  (re-checks PRs and files first)
+#   pkgscout apply --plan komac_plan_new.json        (dry run)
+#   pkgscout apply --plan komac_plan_new.json --yes  (re-checks PRs and files first)
 
 name: Komac commands
 
@@ -48,8 +48,8 @@ jobs:
         id: bin
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: target/release/winget-tool
-          key: winget-tool-${{ runner.os }}-${{ hashFiles('src/**', 'Cargo.toml', 'Cargo.lock') }}
+          path: target/release/pkgscout
+          key: pkgscout-${{ runner.os }}-${{ hashFiles('src/**', 'Cargo.toml', 'Cargo.lock') }}
 
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         if: steps.bin.outputs.cache-hit != 'true'
@@ -77,24 +77,24 @@ jobs:
       # the cached database: a full pull spreads over a few runs, then each
       # repository is refreshed about weekly.
       - name: Tag histories (no API quota)
-        run: ./target/release/winget-tool tags --budget-minutes 6 || true
+        run: ./target/release/pkgscout tags --budget-minutes 6 || true
 
       - name: Sweep (no API quota)
         # Deleted repos and repos without releases are not failures. The
         # sweep fails only on many real errors (an outage); then planning
         # is skipped, and the summary, debug CSV and state still run.
-        run: ./target/release/winget-tool sweep --output data/UpstreamNewer.csv
+        run: ./target/release/pkgscout sweep --output data/UpstreamNewer.csv
 
       - name: Plan (checks only, never submits)
         id: plan
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Tells your own PRs from others' in each package's PR history.
-          WINGET_TOOL_MY_LOGIN: ${{ github.repository_owner }}
+          PKGSCOUT_MY_LOGIN: ${{ github.repository_owner }}
         # Releases younger than 24 h wait, so publishers' own update bots
         # can submit first; the PR check then sees their PR.
         run: >-
-          ./target/release/winget-tool plan --csv data/UpstreamNewer.csv --urls
+          ./target/release/pkgscout plan --csv data/UpstreamNewer.csv --urls
           --max-checks ${{ inputs.max_checks || '500' }}
           --min-release-age-hours 24
 
@@ -150,13 +150,13 @@ jobs:
         # apply without --yes passes --dry-run to komac. It re-checks PRs
         # and files first, and records each result in the run log.
         run: >-
-          ./target/release/winget-tool apply --plan data/komac_plan_new.json
+          ./target/release/pkgscout apply --plan data/komac_plan_new.json
           --limit ${{ inputs.dry_run_limit || '15' }}
           --report data/komac_dryrun.csv
 
       - name: Debug CSV
         if: always()
-        run: ./target/release/winget-tool debug-csv --html data/packages.html || true
+        run: ./target/release/pkgscout debug-csv --html data/packages.html || true
 
       - name: Save state
         if: always()
@@ -172,13 +172,13 @@ jobs:
             echo "## Recent runs"
             echo
             echo '```'
-            ./target/release/winget-tool stats --last 6 || true
+            ./target/release/pkgscout stats --last 6 || true
             echo '```'
             echo
             echo "## Komac commands (not submitted)"
             echo
             echo "Review, then run from your machine. Safer: download the artifact and run"
-            echo "\`winget-tool apply --plan komac_plan_new.json\` (dry run), then add \`--yes\`;"
+            echo "\`pkgscout apply --plan komac_plan_new.json\` (dry run), then add \`--yes\`;"
             echo "it checks for new PRs and missing files again right before komac."
             echo
             if [ -s data/komac_plan_new.txt ]; then

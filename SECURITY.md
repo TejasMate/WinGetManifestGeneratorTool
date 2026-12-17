@@ -32,7 +32,7 @@ We encourage responsible disclosure of security vulnerabilities. Please follow t
 - **Response Time**: Within 48 hours
 
 #### Alternative: GitHub Security Advisory
-- Navigate to the [Security tab](https://github.com/TejasMate/WinGetManifestGeneratorTool/security)
+- Navigate to the [Security tab](https://github.com/TejasMate/PkgScout/security)
 - Click "Report a vulnerability"
 - Fill out the private vulnerability report form
 
@@ -218,7 +218,7 @@ We support safe harbor for security researchers who:
 
 ### Disclaimer
 This security policy is subject to change without notice. Please check this document regularly for updates. The latest version is always available at:
-https://github.com/TejasMate/WinGetManifestGeneratorTool/blob/main/SECURITY.md
+https://github.com/TejasMate/PkgScout/blob/main/SECURITY.md
 
 ---
 

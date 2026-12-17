@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
-const USER_AGENT: &str = "winget-tool/0.1 (+komac planner)";
+const USER_AGENT: &str = "pkgscout/0.1 (+komac planner)";
 const ACCEPT: &str = "application/vnd.github+json";
 
 #[derive(Debug, Clone, Deserialize)]

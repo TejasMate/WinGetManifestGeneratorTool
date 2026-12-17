@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-const USER_AGENT: &str = "winget-tool/0.1 (+duplicate PR check)";
+const USER_AGENT: &str = "pkgscout/0.1 (+duplicate PR check)";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrHit {

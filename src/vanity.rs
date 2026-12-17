@@ -589,7 +589,7 @@ pub fn live_sha256(url: &str) -> anyhow::Result<String> {
     use std::io::Read;
     // 15 minutes for the whole file, but give up after 60 s without data.
     let response = crate::http::get(url)
-        .set("User-Agent", "winget-tool/0.1 (+live hash check)")
+        .set("User-Agent", "pkgscout/0.1 (+live hash check)")
         .timeout(std::time::Duration::from_secs(900))
         .timeout_response(std::time::Duration::from_secs(60))
         .call()?;

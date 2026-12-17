@@ -198,7 +198,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_status_headers_and_body() {
-        let ok = get("https://api.github.com/zen").set("User-Agent", "winget-tool-test").timeout(Duration::from_secs(30)).call().unwrap();
+        let ok = get("https://api.github.com/zen").set("User-Agent", "pkgscout-test").timeout(Duration::from_secs(30)).call().unwrap();
         assert_eq!(ok.status(), 200);
         assert!(!ok.into_string().unwrap().is_empty());
         match get("https://github.com/cli/cli/releases/tag/no-such-tag-xyz").timeout(Duration::from_secs(30)).call() {

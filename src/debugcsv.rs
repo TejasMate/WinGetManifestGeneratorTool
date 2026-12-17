@@ -319,7 +319,7 @@ pub fn write_html(csv_path: &Path, html_path: &Path) -> Result<()> {
 const HTML_TEMPLATE: &str = r##"<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>winget-tool packages</title>
+<title>pkgscout packages</title>
 <style>
  body{font:14px system-ui,sans-serif;margin:16px;color:#1f2328;background:#fff}
  header{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}

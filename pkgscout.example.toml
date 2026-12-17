@@ -1,11 +1,11 @@
-# Copy to winget-tool.toml (read from the current folder) or pass --config.
+# Copy to pkgscout.toml (read from the current folder) or pass --config.
 # Every key is optional; flags on the command line win over this file.
 
 repo_root = "../winget-pkgs"
 db = "data/upstream_state.db"
 token_env = "GITHUB_TOKEN"          # name of the variable, not the token
 target_repo = "microsoft/winget-pkgs"
-# my_login = "your-github-login"     # tells your PRs apart; env WINGET_TOOL_MY_LOGIN wins
+# my_login = "your-github-login"     # tells your PRs apart; env PKGSCOUT_MY_LOGIN wins
 
 [plan]
 rest_delay_ms = 750                  # pause between GitHub REST calls
