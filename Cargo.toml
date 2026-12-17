@@ -8,7 +8,7 @@ description = "Zero-quota upstream version fetcher and WinGet manifest planner"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 regex = "1"
-walkdir = "2"
+walkdir = "3"
 jwalk = "0.8"
 rayon = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -18,7 +18,7 @@ serde_json = "1"
 csv = "1"
 sha2 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-toml = "0.8"
+toml = "1.2"
 yaml-rust2 = "0.13"
 
 [profile.release]
