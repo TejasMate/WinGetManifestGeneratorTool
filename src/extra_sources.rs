@@ -402,27 +402,116 @@ pub fn sourceforge_project(url: &str) -> Option<String> {
     None
 }
 
+/// Decode `%20`-style escapes in a URL path segment.
+pub fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let Ok(value) = u8::from_str_radix(&text[index + 1..index + 3], 16) {
+                out.push(value);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The product folder of a SourceForge installer URL: the folders above
+/// the version folder. `.../files/grep/2.5.4/grep-2.5.4-setup.exe/download`
+/// gives `grep`; `.../files/XAMPP%20Windows/8.1.25/x.exe` gives
+/// `XAMPP Windows`. Empty when the file sits outside any version folder.
+pub fn sourceforge_folder(url: &str) -> String {
+    let lower = url.to_ascii_lowercase();
+    let path = if let Some(at) = lower.find("/files/") {
+        &url[at + "/files/".len()..]
+    } else if let Some(at) = lower.find("downloads.sourceforge.net/project/") {
+        // downloads.sourceforge.net/project/<project>/<folders...>
+        let rest = &url[at + "downloads.sourceforge.net/project/".len()..];
+        rest.split_once('/').map(|(_, rest)| rest).unwrap_or("")
+    } else {
+        return String::new();
+    };
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let mut segments: Vec<String> = path
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(percent_decode)
+        .collect();
+    if segments.last().map(|s| s.eq_ignore_ascii_case("download")).unwrap_or(false) {
+        segments.pop();
+    }
+    segments.pop(); // the file name
+    // The deepest folder that looks like a version is the version folder.
+    let version_at = segments
+        .iter()
+        .rposition(|segment| segment.starts_with(|c: char| c.is_ascii_digit()));
+    match version_at {
+        Some(at) => segments[..at].join("/"),
+        None => String::new(),
+    }
+}
+
+/// Version folder names directly under `folder` in a SourceForge file
+/// listing page. Names with spaces or other words are not versions.
+pub fn sourceforge_versions_in(html: &str, project: &str, folder: &str) -> Vec<String> {
+    let re = regex::Regex::new(r#"/projects/([^/\"' ]+)/files/([^\"' ]+)"#).expect("files regex");
+    let wanted: Vec<String> = folder
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| segment.to_ascii_lowercase())
+        .collect();
+    let mut versions = Vec::new();
+    for captures in re.captures_iter(html) {
+        if !captures[1].eq_ignore_ascii_case(project) {
+            continue;
+        }
+        let segments: Vec<String> = captures[2]
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .map(percent_decode)
+            .collect();
+        if segments.len() <= wanted.len()
+            || segments[..wanted.len()]
+                .iter()
+                .zip(&wanted)
+                .any(|(segment, want)| segment.to_ascii_lowercase() != *want)
+        {
+            continue;
+        }
+        let name = segments[wanted.len()].trim();
+        if !name.contains(' ') {
+            versions.push(name.to_string());
+        }
+    }
+    versions
+}
+
 pub fn sourceforge_latest(url: &str) -> Option<String> {
     let project = sourceforge_project(url)?;
-    let api = format!("https://sourceforge.net/projects/{project}/files/");
-    let request = http_agent().get(&api)
+    // Look inside the package's own folder: one project can hold several
+    // products (GnuWin32 has grep, make, zip ... each in its own folder).
+    let folder = sourceforge_folder(url);
+    let encoded: String = folder
+        .split('/')
+        .map(|segment| segment.replace(' ', "%20"))
+        .collect::<Vec<_>>()
+        .join("/");
+    let page = if encoded.is_empty() {
+        format!("https://sourceforge.net/projects/{project}/files/")
+    } else {
+        format!("https://sourceforge.net/projects/{project}/files/{encoded}/")
+    };
+    let request = http_agent().get(&page)
         .set("User-Agent", USER_AGENT)
         .timeout(Duration::from_secs(20));
     let response = request.call().ok()?;
     let body = response.into_string().ok()?;
-    // Extract version-like folder names from the file listing HTML.
-    // Paths look like /projects/<p>/files/<folder>/<version>/...
-    // Capture the full path after files/ and split it into segments.
-    let re = regex::Regex::new(r#"/projects/[^\"' ]+/files/([^\"' ]+)"#).ok()?;
-    let mut files: Vec<String> = Vec::new();
-    for captures in re.captures_iter(&body) {
-        for segment in captures[1].split('/') {
-            if !segment.is_empty() {
-                files.push(segment.to_string());
-            }
-        }
-    }
-    sourceforge_best(&files)
+    sourceforge_best(&sourceforge_versions_in(&body, &project, &folder))
 }
 
 /// URLs of the version files that sit next to an installer, in the order
@@ -713,6 +802,27 @@ mod tests {
         let text = "InstallerUrl: https://git.sr.ht/~sircmpwn/aerc/refs/v0.5.0/aerc.tar.gz\n  InstallerSha256: ABC\n";
         let source = source_for(text);
         assert!(source.starts_with("sourcehut:https://git.sr.ht/~sircmpwn/aerc/"), "{source}");
+    }
+
+    #[test]
+    fn sourceforge_product_folder_and_versions() {
+        assert_eq!(
+            sourceforge_folder("https://sourceforge.net/projects/gnuwin32/files/grep/2.5.4/grep-2.5.4-setup.exe/download"),
+            "grep"
+        );
+        assert_eq!(
+            sourceforge_folder("https://downloads.sourceforge.net/project/xampp/XAMPP%20Windows/8.2.12/x.exe"),
+            "XAMPP Windows"
+        );
+        assert_eq!(sourceforge_folder("http://downloads.sourceforge.net/gnuwin32/m4-1.4.13-setup.exe"), "");
+        let html = r#"<a href="/projects/gnuwin32/files/grep/2.5.4/">2.5.4</a>
+            <a href="/projects/gnuwin32/files/grep/2.5.1/">2.5.1</a>
+            <a href="/projects/gnuwin32/files/make/4.2.1/">make</a>
+            <a href="/projects/gnuwin32/files/grep/4.%20Developer%20tools/">x</a>"#;
+        let versions = sourceforge_versions_in(html, "gnuwin32", "grep");
+        assert_eq!(versions, vec!["2.5.4", "2.5.1"]);
+        assert_eq!(sourceforge_best(&versions).as_deref(), Some("2.5.4"));
+        assert_eq!(percent_decode("XAMPP%20Windows"), "XAMPP Windows");
     }
 
     #[test]

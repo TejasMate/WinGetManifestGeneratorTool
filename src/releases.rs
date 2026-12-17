@@ -212,8 +212,17 @@ pub fn sourceforge_url(project: &str, path: &str, current: &str) -> String {
 fn sourceforge(url: &str, tag: &str, version: &str) -> Result<Release> {
     let project = crate::extra_sources::sourceforge_project(url)
         .ok_or_else(|| anyhow!("not a SourceForge URL: {url}"))?;
-    // The feed lists the project's most recent files (about 100).
-    let feed = format!("https://sourceforge.net/projects/{project}/rss?path=/");
+    // The feed lists the most recent files (about 100) under a path: the
+    // package's own product folder, so other products of the project
+    // (GnuWin32's grep vs make) stay out.
+    let folder = crate::extra_sources::sourceforge_folder(url);
+    let path: String = folder
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(encode)
+        .collect::<Vec<_>>()
+        .join("/");
+    let feed = format!("https://sourceforge.net/projects/{project}/rss?path=/{path}");
     let xml = get(&feed, "application/rss+xml, application/xml")?;
     let mut release = Release::default();
     let mut sizes: HashMap<String, (u64, String)> = HashMap::new();
