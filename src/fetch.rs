@@ -215,7 +215,7 @@ fn digest_of(versions: &[String]) -> String {
     sorted.sort();
     let mut hasher = Sha256::new();
     hasher.update(sorted.join("\n").as_bytes());
-    format!("{:x}", hasher.finalize())
+    hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 pub fn fetch_repo(
@@ -459,6 +459,15 @@ where
 #[cfg(test)]
 mod state_tests {
     use super::*;
+
+    #[test]
+    fn digest_is_lowercase_sha256_hex() {
+        // Stored in the database: the text form must not change.
+        assert_eq!(
+            digest_of(&["abc".to_string()]),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
 
     #[test]
     fn quiet_repositories_are_checked_less_often() {
