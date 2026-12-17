@@ -59,6 +59,7 @@ pub fn fetch(kind: &str, url: &str, tag: &str, version: &str) -> Result<Release>
         "gitlab" => gitlab(url, tag),
         "forge" => forge(url, tag),
         "sourceforge" => sourceforge(url, tag, version),
+        "rule" => crate::rules::release(url, tag),
         other => Err(anyhow!(
             "{other} source: release files cannot be looked up automatically"
         )),

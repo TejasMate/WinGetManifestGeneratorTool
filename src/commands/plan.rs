@@ -96,8 +96,11 @@ pub fn run(args: PlanArgs) -> Result<()> {
         };
         // Non-GitHub sources come from the index (`gitlab:<url>` etc.).
         let extra_sources: HashMap<String, String> = match &cache {
-            Some(state) => state
-                .cached_index()?
+            Some(state) => {
+                let mut packages = state.cached_index()?;
+                crate::rules::apply(&mut packages);
+                packages
+            }
                 .into_iter()
                 .filter(|package| !package.extra_source.is_empty())
                 .map(|package| (package.package_id.to_ascii_lowercase(), package.extra_source))

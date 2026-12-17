@@ -39,6 +39,7 @@ pub struct Request {
     headers: Vec<(String, String)>,
     timeout: Option<Duration>,
     response_timeout: Option<Duration>,
+    follow_redirects: bool,
 }
 
 pub fn get(url: &str) -> Request {
@@ -59,7 +60,14 @@ pub fn patch(url: &str) -> Request {
 
 impl Request {
     fn new(method: Method, url: &str) -> Self {
-        Request { method, url: url.to_string(), headers: Vec::new(), timeout: None, response_timeout: None }
+        Request {
+            method,
+            url: url.to_string(),
+            headers: Vec::new(),
+            timeout: None,
+            response_timeout: None,
+            follow_redirects: true,
+        }
     }
 
     /// Set a header.
@@ -71,6 +79,12 @@ impl Request {
     /// Limit for the whole request, body included.
     pub fn timeout(mut self, limit: Duration) -> Self {
         self.timeout = Some(limit);
+        self
+    }
+
+    /// Return a 3xx answer as it is (read `location`) instead of following it.
+    pub fn no_redirects(mut self) -> Self {
+        self.follow_redirects = false;
         self
     }
 
@@ -102,6 +116,7 @@ impl Request {
                     .config()
                     .timeout_global(self.timeout)
                     .timeout_recv_response(self.response_timeout)
+                    .max_redirects(if self.follow_redirects { 10 } else { 0 })
                     .build()
                     .call()
             }
@@ -118,6 +133,7 @@ impl Request {
                     .config()
                     .timeout_global(self.timeout)
                     .timeout_recv_response(self.response_timeout)
+                    .max_redirects(if self.follow_redirects { 10 } else { 0 })
                     .build()
                     .send(body.unwrap_or_default())
             }
@@ -168,6 +184,18 @@ impl Response {
             .limit(BODY_LIMIT)
             .read_to_string()
             .map_err(std::io::Error::other)
+    }
+
+    /// The body as text; bytes that are not UTF-8 (pages in Windows-1251,
+    /// Latin-1, ...) become replacement characters instead of an error.
+    pub fn into_text_lossy(mut self) -> std::io::Result<String> {
+        let bytes = self
+            .body
+            .with_config()
+            .limit(BODY_LIMIT)
+            .read_to_vec()
+            .map_err(std::io::Error::other)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     pub fn into_json<T: serde::de::DeserializeOwned>(self) -> std::io::Result<T> {

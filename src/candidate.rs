@@ -252,6 +252,8 @@ pub fn check(
     // can share an extension and architecture: only exact name templates.
     let matched = if candidate.repo == "sourceforge" {
         crate::assets::match_assets_exact(installers, &release.assets, current_version, &version)
+    } else if candidate.repo == "rule" {
+        crate::assets::match_by_url(installers, &release.assets, current_version, &version)
     } else {
         crate::assets::match_assets(installers, &release.assets, current_version, &version)
     };

@@ -141,7 +141,7 @@ pub(crate) fn cmd_sweep(args: SweepArgs) -> Result<()> {
     let package_filter = split_list(&packages);
     let repo_filter = split_list(&repos);
 
-    let selected: Vec<index::PackageRef> = all
+    let mut selected: Vec<index::PackageRef> = all
         .iter()
         .filter(|package| {
             (package_filter.is_empty()
@@ -150,6 +150,10 @@ pub(crate) fn cmd_sweep(args: SweepArgs) -> Result<()> {
         })
         .cloned()
         .collect();
+    let ruled = crate::rules::apply(&mut selected);
+    if ruled > 0 {
+        eprintln!("sweep: {ruled} packages follow a source rule ({})", settings().rules_dir.display());
+    }
 
     let grouped = index::group_by_repo(&selected);
     let cached = state.repo_state()?;

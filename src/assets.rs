@@ -343,6 +343,74 @@ pub fn match_assets_exact(
     match_assets_with(current, assets, old_version, new_version, true)
 }
 
+/// Forms of a version that may appear in a URL: as is, without trailing
+/// `.0` parts (`1.2.3.0` -> `1.2.3`), and with an `esr`-style suffix cut.
+fn url_forms(version: &str) -> Vec<String> {
+    let mut forms = vec![version.to_string()];
+    let mut short = version.to_string();
+    while let Some(stripped) = short.strip_suffix(".0") {
+        if stripped.contains('.') {
+            short = stripped.to_string();
+            forms.push(short.clone());
+        } else {
+            break;
+        }
+    }
+    forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
+    forms.dedup();
+    forms
+}
+
+/// A URL with every form of `version` replaced by `{v}`, lower case.
+fn url_shape(url: &str, version: &str) -> String {
+    let mut shape = url.to_ascii_lowercase();
+    for form in url_forms(&version.to_ascii_lowercase()) {
+        // A bare `1` or `12` would hit unrelated digits.
+        if form.contains('.') || form.len() >= 4 {
+            shape = shape.replace(&form, "{v}");
+        }
+    }
+    shape
+}
+
+/// Match by whole URL: a new URL belongs to a current installer when both
+/// are the same address apart from the version. For sources whose URLs are
+/// given exactly (source rules), where file names alone can be ambiguous
+/// (`win32/.../Setup.msix` and `win64/.../Setup.msix`). Falls back to
+/// [`match_assets`] when this does not match every installer.
+pub fn match_by_url(
+    current: &[CurrentInstaller],
+    assets: &[String],
+    old_version: &str,
+    new_version: &str,
+) -> MatchResult {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut result = MatchResult::default();
+    for installer in current {
+        if !seen.insert(installer.url.to_ascii_lowercase()) {
+            continue;
+        }
+        result.needed += 1;
+        let wanted = url_shape(&installer.url, old_version);
+        let hits: Vec<&String> = assets
+            .iter()
+            .filter(|url| url_shape(url, new_version) == wanted)
+            .collect();
+        match hits.as_slice() {
+            [only] => {
+                result.urls.push((*only).clone());
+                result.replaces.push(installer.url.clone());
+            }
+            _ => result.unmatched.push(installer.url.clone()),
+        }
+    }
+    if result.complete() {
+        result
+    } else {
+        match_assets(current, assets, old_version, new_version)
+    }
+}
+
 fn match_assets_with(
     current: &[CurrentInstaller],
     assets: &[String],
@@ -379,6 +447,35 @@ fn match_assets_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whole_url_match_tells_same_names_apart() {
+        let current: Vec<CurrentInstaller> = ["win32", "win64", "win64-aarch64"]
+            .iter()
+            .map(|arch| CurrentInstaller {
+                url: format!("https://m.net/firefox/releases/128.6.0esr/{arch}/multi/Firefox%20Setup%20128.6.0esr.msix"),
+                architecture: None,
+                portable: false,
+                installer_type: Some("msix".into()),
+            })
+            .collect();
+        let assets: Vec<String> = ["win64-aarch64", "win32", "win64"]
+            .iter()
+            .map(|arch| format!("https://m.net/firefox/releases/128.7.0esr/{arch}/multi/Firefox%20Setup%20128.7.0esr.msix"))
+            .collect();
+        let found = match_by_url(&current, &assets, "128.6.0", "128.7.0");
+        assert!(found.complete(), "{found:?}");
+        assert!(found.urls[0].contains("/win32/") && found.urls[2].contains("/win64-aarch64/"));
+        // `{version}.0` packages: the URL carries the short form.
+        let current = vec![CurrentInstaller {
+            url: "https://w.com/setup.5.2.1.exe".into(),
+            architecture: None,
+            portable: false,
+            installer_type: None,
+        }];
+        let found = match_by_url(&current, &["https://w.com/setup.5.3.exe".into()], "5.2.1.0", "5.3.0.0");
+        assert_eq!(found.urls, vec!["https://w.com/setup.5.3.exe".to_string()]);
+    }
 
     fn installer(url: &str, architecture: Option<&str>) -> CurrentInstaller {
         CurrentInstaller {

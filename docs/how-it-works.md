@@ -15,6 +15,55 @@ The details behind the [README](../README.md): every stage, the debug CSV, the s
 | Stats | `stats` | none | Counts and timings of the last sweeps and plans, to spot slowdowns and jumps. |
 | Dead URLs | `dead-urls` | none (plain HTTP to every host) | Checks the installer URLs of every manifest in winget-pkgs, not only GitHub ones, a share per run (`--max-urls`, `--minutes`); each distinct URL once, however many versions or packages share it. HEAD, then a one-byte GET when HEAD is refused; at most 4 requests to one host at a time. A URL is reported only after it failed from day 1 to day 31 on at least 4 different days with no success in between (`dead_urls.fail_days`, `min_failed_days`). **dead**: every failure was proof (404, 410, unknown domain) — versions whose URLs are all dead get a `komac remove` command in `dead_remove_commands.txt`, and `whole_package` marks packages with no working version left. **failing**: failed throughout but at least once for a reason that is not proof (timeout, 5xx, 403) — listed in `dead_versions.csv` for a look, no command. Failing URLs are rechecked daily, working ones every 14 days (winget-pkgs has about 360,000 distinct installer URLs). Never submits. |
 
+## Website sources (rules)
+
+About half of all winget-pkgs packages are released on vendors' own
+websites, not on a Git host. For these, `rules/*.toml` holds one rule per
+package that says where the newest version is published:
+
+| kind | reads |
+|---|---|
+| `json`, `yaml` | an update document; `path` (`a.b.0.c`) gives the version |
+| `page` | a web page; `regex` finds the version |
+| `sort` | a web page; the highest of all `regex` matches |
+| `redirect` | where a "latest" link redirects; `regex` finds the version in it |
+| `electron` | an electron-builder `latest.yml` |
+| `tauri` | a Tauri updater JSON |
+| `appinstaller` | an App Installer XML (MSIX) |
+| `todesktop` | a ToDesktop `td-latest.json` (`app_id`) |
+| `msdownload` | a Microsoft Download Center page (`ms_id`) |
+
+`installers` lists URL templates with `{version}`, `{packageVersion}`,
+`{captures.name}` (a named regex group), `{data.a.b}` (a value of the JSON
+or YAML document) and `{version|from|to}` (replace text in the value).
+`version = "{version}.0"` builds the WinGet version from the found one;
+`version_remove = "esr"` cuts text out of it. Without templates, the URLs
+the source lists are used.
+
+```toml
+[[rule]]
+id = "Vendor.App"
+kind = "json"
+url = "https://updates.example.com/stable/latest.json"
+path = "version"
+installers = ["https://dl.example.com/v{version}/App-{version}-x64.msi"]
+```
+
+A rule only says where to look. The found version and files then go through
+every check a GitHub release goes through: version style, file check
+(reachable, size), installer type, PR history and duplicates, and the
+installer shape in `apply`. New files are paired with the current
+installers by their whole URL apart from the version, so installers with
+the same file name in different folders stay apart.
+
+- `import-rules <folders>...` converts package definitions written as JSON
+  files or TypeScript `defineShard({...})` files into `rules/imported.toml`
+  (regenerated on each import; put your own rules in another file, later
+  file names win).
+- `rules-check [--files] [--only <ids>]` asks every rule once and writes
+  `data/rules_check.csv`: found version, WinGet version, and whether it is
+  newer, the same, failed, or names files that do not exist.
+
 Other commands: `vanity` (same installer URL with different hashes across
 versions; `--removal-plan <csv> --verify-live` keeps only old versions whose
 shared file now matches the newest version), `recheck-plan`, `removal-script`, `health`, `probe <owner/repo>`,

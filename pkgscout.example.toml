@@ -5,6 +5,7 @@ repo_root = "../winget-pkgs"
 db = "data/upstream_state.db"
 token_env = "GITHUB_TOKEN"          # name of the variable, not the token
 target_repo = "microsoft/winget-pkgs"
+rules_dir = "rules"                  # source rules for packages on ordinary websites (*.toml)
 # my_login = "your-github-login"     # tells your PRs apart; env PKGSCOUT_MY_LOGIN wins
 
 [plan]

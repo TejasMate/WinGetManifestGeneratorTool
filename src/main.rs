@@ -22,6 +22,8 @@ mod patterns;
 mod prcheck;
 mod releases;
 mod repoinfo;
+mod ruleimport;
+mod rules;
 mod shape;
 mod state;
 mod tagpick;
@@ -249,6 +251,37 @@ enum Command {
     Vanity(commands::vanity::VanityArgs),
     /// Run komac for each checked plan item (dry run unless --yes)
     Apply(commands::apply::ApplyArgs),
+
+    /// Convert package definitions (TypeScript `defineShard({...})` or
+    /// JSON files) into source rules for packages on ordinary websites
+    ImportRules {
+        /// Folders of definitions (searched recursively). For a package
+        /// found in several, the later folder wins.
+        #[arg(required = true)]
+        dirs: Vec<PathBuf>,
+        /// Optional label stored in each rule's `from` field
+        #[arg(long)]
+        label: Option<String>,
+        /// Output file. Default: <rules_dir>/imported.toml
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+
+    /// Ask every source rule once and report which work: version found,
+    /// installer URLs reachable, and how it compares with WinGet
+    RulesCheck {
+        /// Only rules whose id matches (comma-separated, `*` wildcards)
+        #[arg(long)]
+        only: Option<String>,
+        /// Also send a HEAD request to every installer URL
+        #[arg(long)]
+        files: bool,
+        /// State database (for the WinGet versions)
+        #[arg(long)]
+        db: Option<PathBuf>,
+        #[arg(long, default_value = "data/rules_check.csv")]
+        out: PathBuf,
+    },
 
     /// Check installer URLs of all winget-pkgs manifests over time; list
     /// versions whose files have failed for a month (never submits)
@@ -844,6 +877,129 @@ fn main() -> Result<()> {
         }
         Command::Apply(args) => commands::apply::run(args),
         Command::DeadUrls(args) => commands::deadurls::run(args),
+        Command::RulesCheck { only, files, db, out } => {
+            let patterns: Vec<String> = only
+                .as_deref()
+                .unwrap_or("")
+                .split(',')
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_string)
+                .collect();
+            let mut list: Vec<&rules::Rule> = rules::all()
+                .values()
+                .filter(|rule| patterns.is_empty() || patterns.iter().any(|p| config::glob_matches(p, &rule.id)))
+                .collect();
+            list.sort_by_key(|rule| rule.id.to_ascii_lowercase());
+            let winget: HashMap<String, String> = State::open(&db_path(db))
+                .ok()
+                .and_then(|state| state.cached_index().ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|package| (package.package_id.to_ascii_lowercase(), package.winget_version))
+                .collect();
+            eprintln!("rules-check: {} rules, {} WinGet packages known", list.len(), winget.len());
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(16).build()?;
+            let started = std::time::Instant::now();
+            let results: Vec<(String, String, String, String, String, String, String)> = pool.install(|| {
+                list.par_iter()
+                    .map(|rule| {
+                        let current = winget.get(&rule.id.to_ascii_lowercase()).cloned().unwrap_or_default();
+                        let (status, version, detail) = match rules::found(rule) {
+                            Err(error) => ("failed".to_string(), String::new(), error),
+                            Ok(found) => {
+                                let missing: Vec<&String> = if files {
+                                    found.urls.iter().filter(|url| filecheck::remote_size(url).is_err()).collect()
+                                } else {
+                                    Vec::new()
+                                };
+                                let status = if found.urls.is_empty() {
+                                    "no-urls"
+                                } else if !missing.is_empty() {
+                                    "file-missing"
+                                } else if current.is_empty() {
+                                    "not-in-winget"
+                                } else if version::is_newer(&found.version, &current) {
+                                    "newer"
+                                } else if found.version == current {
+                                    "same"
+                                } else {
+                                    "older-or-other"
+                                };
+                                let detail = if missing.is_empty() {
+                                    found.urls.join(" ")
+                                } else {
+                                    format!("missing: {}", missing.iter().map(|u| u.as_str()).collect::<Vec<_>>().join(" "))
+                                };
+                                (status.to_string(), found.version, detail)
+                            }
+                        };
+                        (
+                            rule.id.clone(),
+                            rule.kind.clone(),
+                            rule.from.clone().unwrap_or_default(),
+                            status,
+                            version,
+                            current,
+                            detail.chars().take(400).collect(),
+                        )
+                    })
+                    .collect()
+            });
+            ensure_parent(&out)?;
+            let mut writer = csv::Writer::from_path(&out)?;
+            writer.write_record(["package_id", "kind", "from", "status", "found", "winget", "detail"])?;
+            let mut by_status: std::collections::BTreeMap<(String, String), usize> = Default::default();
+            for row in &results {
+                writer.write_record([&row.0, &row.1, &row.2, &row.3, &row.4, &row.5, &row.6])?;
+                *by_status.entry((row.3.clone(), row.1.clone())).or_default() += 1;
+            }
+            writer.flush()?;
+            println!("rules-check: {} rules in {:.0}s, written to {}", results.len(), started.elapsed().as_secs_f64(), out.display());
+            let mut totals: std::collections::BTreeMap<String, usize> = Default::default();
+            for ((status, _), count) in &by_status {
+                *totals.entry(status.clone()).or_default() += count;
+            }
+            for (status, count) in &totals {
+                let kinds: Vec<String> = by_status
+                    .iter()
+                    .filter(|((s, _), _)| s == status)
+                    .map(|((_, kind), n)| format!("{kind} {n}"))
+                    .collect();
+                println!("  {count:5}  {status:<15} ({})", kinds.join(", "));
+            }
+            Ok(())
+        }
+        Command::ImportRules { dirs, label, out } => {
+            let mut by_id: std::collections::BTreeMap<String, rules::Rule> = Default::default();
+            let mut skipped = Vec::new();
+            for dir in &dirs {
+                let (found, mut left_out) = ruleimport::import_dir(dir, label.as_deref());
+                for rule in found {
+                    by_id.insert(rule.id.to_ascii_lowercase(), rule);
+                }
+                skipped.append(&mut left_out);
+            }
+            let rules: Vec<rules::Rule> = by_id.into_values().collect();
+            let out = out.unwrap_or_else(|| settings().rules_dir.join("imported.toml"));
+            ensure_parent(&out)?;
+            let header = "Written by `pkgscout import-rules`; regenerated on each import.\n\
+                          Put your own rules in another file: files later by name win\n\
+                          (for example manual.toml).";
+            std::fs::write(&out, ruleimport::to_toml(&rules, header))?;
+            let mut reasons: HashMap<String, usize> = HashMap::new();
+            for (_, why) in &skipped {
+                let key = why.split(':').next().unwrap_or(why).to_string();
+                *reasons.entry(key).or_default() += 1;
+            }
+            let mut reasons: Vec<(String, usize)> = reasons.into_iter().collect();
+            reasons.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+            println!("import-rules: {} rules written to {}, {} shards skipped", rules.len(), out.display(), skipped.len());
+            for (why, count) in reasons.iter().take(12) {
+                println!("  {count:5}  {why}");
+            }
+            Ok(())
+        }
     }
 }
 

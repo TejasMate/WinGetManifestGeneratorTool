@@ -628,6 +628,7 @@ pub fn found_for(source: &str) -> Option<String> {
         "sourceforge" => sourceforge_latest(url),
         "sourcehut" => sourcehut_latest(url),
         "latestyml" => latest_yml(url),
+        "rule" => crate::rules::latest(url),
         _ => None,
     }
 }

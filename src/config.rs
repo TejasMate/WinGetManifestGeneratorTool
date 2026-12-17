@@ -53,6 +53,8 @@ pub struct Config {
     pub plan: PlanConfig,
     pub apply: ApplyConfig,
     pub dead_urls: DeadUrlConfig,
+    /// Folder of `*.toml` source rules for packages on ordinary websites.
+    pub rules_dir: PathBuf,
     /// Packages never to update, each with the reason.
     pub skip: Vec<SkipRule>,
 }
@@ -162,6 +164,7 @@ impl Default for Config {
             plan: PlanConfig::default(),
             apply: ApplyConfig::default(),
             dead_urls: DeadUrlConfig::default(),
+            rules_dir: PathBuf::from("rules"),
             skip: Vec::new(),
         }
     }

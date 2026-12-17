@@ -11,7 +11,7 @@ update commands for you to review and submit.
 
 ## How it works
 
-1. **Index**: reads the newest manifest of every package in a local winget-pkgs clone and finds its source (GitHub, GitLab, Gitea/Forgejo, SourceForge and more).
+1. **Index**: reads the newest manifest of every package in a local winget-pkgs clone and finds its source (GitHub, GitLab, Gitea/Forgejo, SourceForge and more). Packages released on vendors' own websites follow source rules in `rules/` (JSON and YAML update files, web pages, redirects, Electron, Tauri and MSIX feeds).
 2. **Sweep**: gets each repository's tags from public feeds (no API quota) and picks the right tag per package, learning each package's own tag pattern.
 3. **Plan**: checks every candidate: release files, version style, file reachability and size, installer type, open or recent PRs, and who usually maintains the package.
 4. **Apply**: runs komac for the planned updates, as a dry run unless you pass `--yes`, and records every result. An update that changes the installer type, architecture or scope is held for review; after a submission, your older open PRs for the package are closed.
