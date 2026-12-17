@@ -35,6 +35,11 @@ retries = 2                          # extra tries after a temporary komac failu
 retry_wait_seconds = 30              # first wait; doubles for each later try
 close_superseded = true              # close your older open PRs for a package after submitting a newer version (needs my_login)
 
+[coverage]
+days = 120.0                         # merged PRs to look at for who updates each package
+automated_prs = 100                  # an account with this many merged PRs ...
+automated_packages = 30              # ... across this many packages counts as automated
+
 [dead_urls]
 fail_days = 30.0                     # report a URL only after it failed from day 1 to day 31 ...
 min_failed_days = 4                  # ... on at least this many different days, with no success in between

@@ -97,6 +97,12 @@ CREATE TABLE IF NOT EXISTS apply_results (
     updated_at TEXT,
     PRIMARY KEY (package_id, version)
 );
+CREATE TABLE IF NOT EXISTS merged_prs (
+    number       INTEGER PRIMARY KEY,
+    merged_epoch REAL,
+    author       TEXT,
+    title        TEXT
+);
 CREATE TABLE IF NOT EXISTS url_health (
     url             TEXT PRIMARY KEY,
     checked_epoch   REAL,
@@ -774,6 +780,54 @@ impl State {
             params![repo.to_ascii_lowercase(), info.archived as i64, info.name_with_owner, info.stars as i64, crate::now_epoch()],
         )?;
         Ok(())
+    }
+
+    /// Merge time of the newest stored PR (`coverage`).
+    pub fn newest_merged_epoch(&self) -> Option<f64> {
+        self.connection
+            .query_row("SELECT MAX(merged_epoch) FROM merged_prs", [], |row| row.get::<_, Option<f64>>(0))
+            .ok()
+            .flatten()
+    }
+
+    /// Store merged PRs; returns how many were new.
+    pub fn save_merged_prs(&self, prs: &[crate::coverage::MergedPr]) -> Result<usize> {
+        let transaction = self.connection.unchecked_transaction()?;
+        let mut added = 0;
+        {
+            let mut statement = transaction.prepare(
+                "INSERT OR IGNORE INTO merged_prs (number, merged_epoch, author, title) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for pr in prs {
+                added += statement.execute(params![pr.number as i64, pr.merged_epoch, pr.author, pr.title])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(added)
+    }
+
+    pub fn prune_merged_prs(&self, older_than: f64) -> Result<()> {
+        self.connection.execute("DELETE FROM merged_prs WHERE merged_epoch < ?", params![older_than])?;
+        Ok(())
+    }
+
+    pub fn merged_prs(&self) -> Vec<crate::coverage::MergedPr> {
+        let Ok(mut statement) =
+            self.connection.prepare("SELECT number, merged_epoch, COALESCE(author, ''), COALESCE(title, '') FROM merged_prs")
+        else {
+            return Vec::new();
+        };
+        statement
+            .query_map([], |row| {
+                Ok(crate::coverage::MergedPr {
+                    number: row.get::<_, i64>(0)? as u64,
+                    merged_epoch: row.get(1)?,
+                    author: row.get(2)?,
+                    title: row.get(3)?,
+                })
+            })
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
     }
 
     pub fn url_health_all(&self) -> HashMap<String, UrlHealth> {

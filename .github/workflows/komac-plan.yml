@@ -85,6 +85,15 @@ jobs:
         # is skipped, and the summary, debug CSV and state still run.
         run: ./target/release/pkgscout sweep --output data/UpstreamNewer.csv
 
+      # Who keeps each package updated, from merged PRs (kept in the cached
+      # database; each run fetches only the new ones). The plan checks
+      # packages nobody else updates first.
+      - name: Coverage
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PKGSCOUT_MY_LOGIN: ${{ github.repository_owner }}
+        run: ./target/release/pkgscout coverage --out data/coverage.csv || true
+
       - name: Plan (checks only, never submits)
         id: plan
         env:
@@ -313,6 +322,7 @@ jobs:
             data/debug_all_packages.csv
             data/packages.html
             data/UpstreamNewer.csv
+            data/coverage.csv
             data/dead_urls.csv
             data/dead_versions.csv
             data/dead_remove_commands.txt

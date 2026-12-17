@@ -53,6 +53,7 @@ pub struct Config {
     pub plan: PlanConfig,
     pub apply: ApplyConfig,
     pub dead_urls: DeadUrlConfig,
+    pub coverage: CoverageConfig,
     /// Folder of `*.toml` source rules for packages on ordinary websites.
     pub rules_dir: PathBuf,
     /// Packages never to update, each with the reason.
@@ -165,8 +166,27 @@ impl Default for Config {
             apply: ApplyConfig::default(),
             dead_urls: DeadUrlConfig::default(),
             rules_dir: PathBuf::from("rules"),
+            coverage: CoverageConfig::default(),
             skip: Vec::new(),
         }
+    }
+}
+
+/// `coverage`: who keeps each package updated, from merged PRs.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CoverageConfig {
+    /// Days of merged PRs to look at.
+    pub days: f64,
+    /// An account with at least this many merged PRs ...
+    pub automated_prs: usize,
+    /// ... across at least this many packages counts as automated.
+    pub automated_packages: usize,
+}
+
+impl Default for CoverageConfig {
+    fn default() -> Self {
+        Self { days: 120.0, automated_prs: 100, automated_packages: 30 }
     }
 }
 

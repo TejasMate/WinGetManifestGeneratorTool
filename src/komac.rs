@@ -380,14 +380,30 @@ pub fn build_plan_with_options(
                 .cloned()
                 .unwrap_or_default()
         };
-        // Newest detection first; among equals, the most popular first.
+        // Packages nobody else updates first, then those only people
+        // update, then those an automated account keeps current. Within
+        // each: newest detection first, then the most popular.
+        let config = crate::settings();
+        let my_login = options.my_login.clone();
+        let coverage = crate::coverage::load(
+            state,
+            &crate::coverage::Rules {
+                automated_prs: config.coverage.automated_prs,
+                automated_packages: config.coverage.automated_packages,
+                my_login: my_login.as_deref(),
+            },
+        );
         order.sort_by_key(|index| {
             let candidate = &candidates[*index];
             let stars = repo_info
                 .get(&candidate.repo.to_ascii_lowercase())
                 .map(|info| info.stars)
                 .unwrap_or(0);
-            (std::cmp::Reverse(key(index)), std::cmp::Reverse(stars))
+            let class = coverage
+                .get(&candidate.package_id.to_ascii_lowercase())
+                .copied()
+                .unwrap_or(crate::coverage::Coverage::None);
+            (class, std::cmp::Reverse(key(index)), std::cmp::Reverse(stars))
         });
     }
 

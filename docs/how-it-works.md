@@ -15,6 +15,22 @@ The details behind the [README](../README.md): every stage, the debug CSV, the s
 | Stats | `stats` | none | Counts and timings of the last sweeps and plans, to spot slowdowns and jumps. |
 | Dead URLs | `dead-urls` | none (plain HTTP to every host) | Checks the installer URLs of every manifest in winget-pkgs, not only GitHub ones, a share per run (`--max-urls`, `--minutes`); each distinct URL once, however many versions or packages share it. HEAD, then a one-byte GET when HEAD is refused; at most 4 requests to one host at a time. A URL is reported only after it failed from day 1 to day 31 on at least 4 different days with no success in between (`dead_urls.fail_days`, `min_failed_days`). **dead**: every failure was proof (404, 410, unknown domain) — versions whose URLs are all dead get a `komac remove` command in `dead_remove_commands.txt`, and `whole_package` marks packages with no working version left. **failing**: failed throughout but at least once for a reason that is not proof (timeout, 5xx, 403) — listed in `dead_versions.csv` for a look, no command. Failing URLs are rechecked daily, working ones every 14 days (winget-pkgs has about 360,000 distinct installer URLs). Never submits. |
 
+## Coverage: packages nobody else updates
+
+`coverage` reads the target repository's merged PRs of the last 120 days
+(kept in the database, fetched incrementally) and sorts every package:
+
+- **automated**: an automated account updated it. An account counts as
+  automated with 100+ merged PRs across 30+ packages in the window
+  (`coverage.automated_prs`, `automated_packages`), or `bot` in its name.
+- **people**: only other accounts (publishers, maintainers) updated it.
+- **none**: nobody updated it. Your own account never counts.
+
+The plan checks `none` first, then `people`, then `automated`, so the
+updates nobody else will send go out first. `data/coverage.csv` lists every
+package with its class and source (GitHub, a rule, another forge, or a
+website without a source yet: the next rules to write).
+
 ## Website sources (rules)
 
 About half of all winget-pkgs packages are released on vendors' own
