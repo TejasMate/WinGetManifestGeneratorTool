@@ -26,7 +26,7 @@ fn http_agent() -> &'static ureq::Agent {
     })
 }
 
-const USER_AGENT: &str = "winget-tool/0.1 (+extra-sources fetcher)";
+const USER_AGENT: &str = "pkgscout/0.1 (+extra-sources fetcher)";
 
 fn git_tags(url: &str) -> Vec<String> {
     // Timeout and no prompts: a private repo must fail fast, not hang.

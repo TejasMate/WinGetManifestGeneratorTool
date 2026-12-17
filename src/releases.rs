@@ -16,7 +16,7 @@ use anyhow::{anyhow, Result};
 use std::collections::HashMap;
 use std::time::Duration;
 
-const USER_AGENT: &str = "winget-tool/0.1 (+release lookup)";
+const USER_AGENT: &str = "pkgscout/0.1 (+release lookup)";
 
 fn get(url: &str, accept: &str) -> Result<String> {
     let mut last = anyhow!("no attempt");

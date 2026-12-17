@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 
-const USER_AGENT: &str = "winget-tool/0.1 (+zero-quota upstream fetcher)";
+const USER_AGENT: &str = "pkgscout/0.1 (+zero-quota upstream fetcher)";
 
 #[derive(Debug, Clone)]
 pub struct FetchOutcome {
@@ -100,7 +100,7 @@ pub fn parse_atom_versions(xml: &str) -> Vec<String> {
     versions
 }
 
-/// Diagnostics helper for `winget-tool probe`.
+/// Diagnostics helper for `pkgscout probe`.
 pub fn probe_atom(repo: &str) -> (AtomStatus, Vec<String>, Option<String>) {
     let (status, versions, etag, _latest) = fetch_atom(repo, None);
     (status, versions, etag)
@@ -150,7 +150,7 @@ fn fetch_atom(repo: &str, etag: Option<&str>) -> AtomResult {
                 }
                 let new_etag = response.header("ETag").map(|value| value.to_string());
                 let body = response.into_string().unwrap_or_default();
-                if std::env::var_os("WINGET_TOOL_DEBUG").is_some() {
+                if std::env::var_os("PKGSCOUT_DEBUG").is_some() {
                     eprintln!(
                         "  {repo}: {} bytes: {:?}",
                         body.len(),
@@ -270,7 +270,7 @@ pub fn fetch_repo(
         return outcome;
     }
 
-    if std::env::var_os("WINGET_TOOL_DEBUG").is_some() {
+    if std::env::var_os("PKGSCOUT_DEBUG").is_some() {
         eprintln!("  {repo}: feed status {status:?} (etag was {etag:?})");
     }
 

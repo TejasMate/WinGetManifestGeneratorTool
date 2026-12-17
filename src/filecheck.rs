@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-const USER_AGENT: &str = "winget-tool/0.1 (+file check)";
+const USER_AGENT: &str = "pkgscout/0.1 (+file check)";
 /// Smaller than this is an error page or a stub, not an installer.
 const MIN_BYTES: u64 = 1024;
 

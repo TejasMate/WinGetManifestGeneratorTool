@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping. This file covers the Rust tool (`winget-tool`) at the
+Thanks for helping. This file covers the Rust tool (`pkgscout`) at the
 top level of the repository. The Python code in `legacy/` is kept for
 reference only; please do not send changes for it.
 
@@ -19,7 +19,7 @@ cargo build
 cargo test
 ```
 
-Optional settings go in `winget-tool.toml` (see `winget-tool.example.toml`);
+Optional settings go in `pkgscout.toml` (see `pkgscout.example.toml`);
 the file is ignored by git. The GitHub token is read from the environment
 variable named by `token_env` (default `GITHUB_TOKEN`) and never stored.
 

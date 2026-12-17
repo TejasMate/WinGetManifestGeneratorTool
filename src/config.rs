@@ -1,4 +1,4 @@
-//! Settings file, `winget-tool.toml` by default.
+//! Settings file, `pkgscout.toml` by default.
 //!
 //! Every value has a built-in default, so the file is optional and may hold
 //! only the keys you want to change. A command-line flag wins over the file.
@@ -8,7 +8,7 @@
 //! db = "data/upstream_state.db"
 //! token_env = "GITHUB_TOKEN"
 //! target_repo = "microsoft/winget-pkgs"
-//! my_login = "your-github-login"  # tells your PRs from others'; env WINGET_TOOL_MY_LOGIN wins
+//! my_login = "your-github-login"  # tells your PRs from others'; env PKGSCOUT_MY_LOGIN wins
 //!
 //! [plan]
 //! rest_delay_ms = 750          # pause between GitHub REST calls
@@ -38,7 +38,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
-pub const DEFAULT_FILE: &str = "winget-tool.toml";
+pub const DEFAULT_FILE: &str = "pkgscout.toml";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -48,7 +48,7 @@ pub struct Config {
     pub token_env: String,
     pub target_repo: String,
     /// Your GitHub login (the account komac submits with). Used to tell
-    /// your PRs from others'. The WINGET_TOOL_MY_LOGIN variable wins.
+    /// your PRs from others'. The PKGSCOUT_MY_LOGIN variable wins.
     pub my_login: Option<String>,
     pub plan: PlanConfig,
     pub apply: ApplyConfig,
@@ -88,9 +88,9 @@ pub fn glob_matches(pattern: &str, text: &str) -> bool {
 }
 
 impl Config {
-    /// Your GitHub login: WINGET_TOOL_MY_LOGIN, else `my_login`.
+    /// Your GitHub login: PKGSCOUT_MY_LOGIN, else `my_login`.
     pub fn my_login(&self) -> Option<String> {
-        std::env::var("WINGET_TOOL_MY_LOGIN")
+        std::env::var("PKGSCOUT_MY_LOGIN")
             .ok()
             .filter(|value| !value.trim().is_empty())
             .or_else(|| self.my_login.clone())
@@ -192,7 +192,7 @@ impl Default for PlanConfig {
 }
 
 impl Config {
-    /// Load `explicit` (must exist), else `winget-tool.toml` in the current
+    /// Load `explicit` (must exist), else `pkgscout.toml` in the current
     /// folder when present, else the built-in defaults.
     pub fn load(explicit: Option<&Path>) -> Result<Self> {
         let path = match explicit {

@@ -594,7 +594,7 @@ pub fn live_sha256(url: &str) -> anyhow::Result<String> {
         .build();
     let response = agent
         .get(url)
-        .set("User-Agent", "winget-tool/0.1 (+live hash check)")
+        .set("User-Agent", "pkgscout/0.1 (+live hash check)")
         .call()?;
     let mut reader = response.into_reader();
     let mut hasher = Sha256::new();

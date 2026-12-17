@@ -136,12 +136,12 @@ fn kill_child_tree(_child: &std::process::Child) {}
 
 #[derive(Parser)]
 #[command(
-    name = "winget-tool",
+    name = "pkgscout",
     version,
     about = "Zero-quota upstream fetcher for winget-pkgs"
 )]
 struct Cli {
-    /// Settings file. Default: winget-tool.toml in the current folder, if present
+    /// Settings file. Default: pkgscout.toml in the current folder, if present
     #[arg(long, global = true)]
     config: Option<PathBuf>,
     /// Do not look for uncommitted manifests in winget-pkgs (faster; the
@@ -369,7 +369,7 @@ where
 /// time, counts and tool version. Failures are silent; the file is extra.
 fn write_proof_note(path: &Path, extra: serde_json::Value) {
     let mut data = serde_json::json!({
-        "tool": concat!("winget-tool/", env!("CARGO_PKG_VERSION")),
+        "tool": concat!("pkgscout/", env!("CARGO_PKG_VERSION")),
         "generated_at": now_iso(),
         "output": path.display().to_string(),
     });
