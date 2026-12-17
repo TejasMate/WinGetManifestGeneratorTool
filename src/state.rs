@@ -63,6 +63,23 @@ CREATE TABLE IF NOT EXISTS plan_results (
     first_planned_epoch REAL,
     PRIMARY KEY (package_id, tag)
 );
+CREATE TABLE IF NOT EXISTS all_tags (
+    repo          TEXT PRIMARY KEY,
+    tags          TEXT,
+    fetched_epoch REAL
+);
+CREATE TABLE IF NOT EXISTS run_stats (
+    run_at TEXT,
+    kind   TEXT,
+    stats  TEXT
+);
+CREATE TABLE IF NOT EXISTS repo_info (
+    repo            TEXT PRIMARY KEY,
+    archived        INTEGER,
+    name_with_owner TEXT,
+    stars           INTEGER,
+    checked_epoch   REAL
+);
 CREATE TABLE IF NOT EXISTS apply_runs (
     run_id      INTEGER PRIMARY KEY AUTOINCREMENT,
     plan        TEXT,
@@ -220,6 +237,7 @@ impl State {
             let _ = connection.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()));
             connection.execute_batch(SCHEMA)?;
             let _ = connection.execute("ALTER TABLE package_index ADD COLUMN extra_source TEXT", []);
+            let _ = connection.execute("ALTER TABLE package_index ADD COLUMN versions TEXT", []);
             let _ = connection.execute("ALTER TABLE plan_results ADD COLUMN first_planned_epoch REAL", []);
             let _ = connection.execute("ALTER TABLE apply_results ADD COLUMN pr_state TEXT", []);
             let _ = connection.execute("ALTER TABLE repos ADD COLUMN latest_epoch REAL", []);
@@ -300,7 +318,7 @@ impl State {
 
     pub fn cached_index(&self) -> Result<Vec<PackageRef>> {
         let mut statement = self.connection.prepare(
-            "SELECT package_id, winget_version, github_repo, manifest_path, extra_source FROM package_index",
+            "SELECT package_id, winget_version, github_repo, manifest_path, extra_source, versions FROM package_index",
         )?;
         let rows = statement.query_map([], |row| {
             Ok(PackageRef {
@@ -309,6 +327,10 @@ impl State {
                 github_repo: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 manifest_path: PathBuf::from(row.get::<_, String>(3)?),
                 extra_source: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                versions: row
+                    .get::<_, Option<String>>(5)?
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or_default(),
             })
         })?;
         let mut packages = Vec::new();
@@ -332,7 +354,7 @@ impl State {
         {
             let mut statement = transaction.prepare(
                 "INSERT OR REPLACE INTO package_index \
-                 (package_id, winget_version, github_repo, manifest_path, extra_source) VALUES (?, ?, ?, ?, ?)",
+                 (package_id, winget_version, github_repo, manifest_path, extra_source, versions) VALUES (?, ?, ?, ?, ?, ?)",
             )?;
             for package in packages {
                 statement.execute(params![
@@ -340,7 +362,8 @@ impl State {
                     package.winget_version,
                     package.github_repo,
                     package.manifest_path.to_string_lossy(),
-                    package.extra_source
+                    package.extra_source,
+                    serde_json::to_string(&package.versions)?
                 ])?;
             }
         }
@@ -624,6 +647,106 @@ impl State {
             .flatten()
     }
 
+    /// Every stored tag list, by repository (lower case).
+    pub fn all_tags(&self) -> HashMap<String, Vec<String>> {
+        let mut map = HashMap::new();
+        if let Ok(mut statement) = self.connection.prepare("SELECT repo, tags FROM all_tags") {
+            if let Ok(rows) = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))) {
+                for (repo, text) in rows.flatten() {
+                    if let Ok(tags) = serde_json::from_str::<Vec<String>>(&text) {
+                        if !tags.is_empty() {
+                            map.insert(repo, tags);
+                        }
+                    }
+                }
+            }
+        }
+        map
+    }
+
+    pub fn save_all_tags(&self, repo: &str, tags: &[String]) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO all_tags (repo, tags, fetched_epoch) VALUES (?, ?, ?)",
+            params![repo.to_ascii_lowercase(), serde_json::to_string(tags)?, crate::now_epoch()],
+        )?;
+        Ok(())
+    }
+
+    /// GitHub repositories of indexed packages whose full tag list is
+    /// missing or older than `max_age` seconds: never fetched first, then
+    /// oldest.
+    pub fn all_tags_due(&self, max_age: f64) -> Result<Vec<String>> {
+        let oldest = crate::now_epoch() - max_age;
+        let mut statement = self.connection.prepare(
+            "SELECT p.repo FROM (SELECT DISTINCT lower(github_repo) AS repo FROM package_index WHERE github_repo <> '') p \
+             LEFT JOIN all_tags t ON t.repo = p.repo \
+             WHERE t.fetched_epoch IS NULL OR t.fetched_epoch < ? \
+             ORDER BY COALESCE(t.fetched_epoch, 0), p.repo",
+        )?;
+        let rows = statement.query_map(params![oldest], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Save one run's numbers (`kind` is sweep or plan).
+    pub fn record_run(&self, kind: &str, stats: &serde_json::Value) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO run_stats (run_at, kind, stats) VALUES (?, ?, ?)",
+            params![crate::now_iso(), kind, stats.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// The last `count` runs of a kind, oldest first: (run_at, stats).
+    pub fn recent_runs(&self, kind: &str, count: usize) -> Vec<(String, serde_json::Value)> {
+        let mut out = Vec::new();
+        if let Ok(mut statement) = self.connection.prepare(
+            "SELECT run_at, stats FROM run_stats WHERE kind = ? ORDER BY rowid DESC LIMIT ?",
+        ) {
+            if let Ok(rows) = statement.query_map(params![kind, count as i64], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            }) {
+                for (at, text) in rows.flatten() {
+                    out.push((at, serde_json::from_str(&text).unwrap_or_default()));
+                }
+            }
+        }
+        out.reverse();
+        out
+    }
+
+    /// Saved repository info younger than `max_age` seconds, by repo.
+    pub fn repo_infos(&self, max_age: f64) -> HashMap<String, crate::repoinfo::RepoInfo> {
+        let mut map = HashMap::new();
+        let oldest = crate::now_epoch() - max_age;
+        if let Ok(mut statement) = self.connection.prepare(
+            "SELECT repo, archived, COALESCE(name_with_owner, ''), COALESCE(stars, 0) FROM repo_info WHERE checked_epoch >= ?",
+        ) {
+            if let Ok(rows) = statement.query_map(params![oldest], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    crate::repoinfo::RepoInfo {
+                        archived: row.get::<_, i64>(1)? != 0,
+                        name_with_owner: row.get(2)?,
+                        stars: row.get::<_, i64>(3)? as u64,
+                    },
+                ))
+            }) {
+                for (repo, info) in rows.flatten() {
+                    map.insert(repo, info);
+                }
+            }
+        }
+        map
+    }
+
+    pub fn save_repo_info(&self, repo: &str, info: &crate::repoinfo::RepoInfo) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO repo_info (repo, archived, name_with_owner, stars, checked_epoch) VALUES (?, ?, ?, ?, ?)",
+            params![repo.to_ascii_lowercase(), info.archived as i64, info.name_with_owner, info.stars as i64, crate::now_epoch()],
+        )?;
+        Ok(())
+    }
+
     pub fn start_apply_run(&self, plan: &str, dry_run: bool) -> Result<i64> {
         self.connection.execute(
             "INSERT INTO apply_runs (plan, dry_run, started_at) VALUES (?, ?, ?)",
@@ -784,6 +907,7 @@ mod index_cleanup_tests {
             github_repo: repo.to_string(),
             manifest_path: PathBuf::from("x"),
             extra_source: extra.to_string(),
+            versions: vec!["1.0".to_string()],
         }
     }
 

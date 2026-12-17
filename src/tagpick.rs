@@ -274,6 +274,18 @@ pub fn judge(tag: &str, package_id: &str, current: &str, siblings_differ: bool) 
         },
         (_, None) => version_for_komac(tag, current),
     };
+    judge_version(body, version, package_id, current, siblings_differ)
+}
+
+/// The rules that do not depend on the tag's name: numbering scheme,
+/// version line and "newer". `body` is the tag from its first digit.
+fn judge_version(
+    body: &str,
+    version: String,
+    package_id: &str,
+    current: &str,
+    siblings_differ: bool,
+) -> Result<String, Reject> {
     let (_current_prefix, current_body) = split_prefix(current);
     let tag_major = major(body);
     let current_major = major(current_body);
@@ -298,6 +310,66 @@ pub fn judge(tag: &str, package_id: &str, current: &str, siblings_differ: bool) 
         return Err(Reject::NotNewer);
     }
     Ok(version)
+}
+
+/// Result of picking with a learned pattern.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decision {
+    pub pick: Option<Pick>,
+    /// Set when the package needs a look instead of an update.
+    pub review: Option<String>,
+}
+
+/// Pick a tag using the package's learned tag pattern when it has a
+/// confident one, else the rules alone ([`pick`]).
+///
+/// With a pattern, only tags that fit it are considered. The name rules
+/// (prefix, suffix words) are replaced by the pattern, so a component tag
+/// such as `agntcy-agentbridge-cli-v0.9.0` is accepted for the package
+/// whose history uses it, and a sibling component's tag is not. The other
+/// rules still apply: prereleases, version line, numbering, newer. When no
+/// tag fits but the rules would pick one, the package goes to review.
+pub fn pick_with_pattern(
+    tags: &[String],
+    package_id: &str,
+    current: &str,
+    siblings_differ: bool,
+    pattern: Option<&crate::patterns::Pattern>,
+) -> Decision {
+    let by_rules = pick(tags, package_id, current, siblings_differ);
+    let Some(pattern) = pattern.filter(|pattern| pattern.confident()) else {
+        return Decision { pick: by_rules, review: None };
+    };
+    let mut best: Option<Pick> = None;
+    for tag in tags {
+        let Some(value) = pattern.extract(tag) else { continue };
+        if is_unstable(&value) && !is_unstable(current) {
+            continue;
+        }
+        let version = with_style_prefix(&clean_body(&value), current);
+        let Ok(version) = judge_version(&value, version, package_id, current, siblings_differ) else {
+            continue;
+        };
+        let newer = best
+            .as_ref()
+            .map(|existing| compare_versions(&version, &existing.version) == Ordering::Greater)
+            .unwrap_or(true);
+        if newer {
+            best = Some(Pick { tag: tag.clone(), version });
+        }
+    }
+    match (best, by_rules) {
+        (Some(found), _) => Decision { pick: Some(found), review: None },
+        (None, Some(other)) => Decision {
+            review: Some(format!(
+                "tag {} does not fit this package's tag history ({})",
+                other.tag,
+                pattern.describe()
+            )),
+            pick: Some(other),
+        },
+        (None, None) => Decision { pick: None, review: None },
+    }
 }
 
 /// Choose the newest acceptable tag for one package.

@@ -354,6 +354,19 @@ pub fn build_plan_with_options(
 
     // Most recently detected first, so a fresh release is not stuck behind
     // an old backlog when max_checks cuts a run short.
+    // Archived flag, current address and stars of the GitHub repositories
+    // (saved for a week; fetched in batches when missing).
+    let repo_info = match (cache, options.resolve_urls) {
+        (Some(state), true) => {
+            let repos: Vec<String> = candidates
+                .iter()
+                .filter(|candidate| candidate.repo.contains('/'))
+                .map(|candidate| candidate.repo.clone())
+                .collect();
+            crate::repoinfo::get(state, &repos, token)
+        }
+        _ => HashMap::new(),
+    };
     let mut order: Vec<usize> = (0..candidates.len()).collect();
     if let Some(state) = cache {
         let detected = state.emission_times();
@@ -367,7 +380,15 @@ pub fn build_plan_with_options(
                 .cloned()
                 .unwrap_or_default()
         };
-        order.sort_by_key(|index| std::cmp::Reverse(key(index)));
+        // Newest detection first; among equals, the most popular first.
+        order.sort_by_key(|index| {
+            let candidate = &candidates[*index];
+            let stars = repo_info
+                .get(&candidate.repo.to_ascii_lowercase())
+                .map(|info| info.stars)
+                .unwrap_or(0);
+            (std::cmp::Reverse(key(index)), std::cmp::Reverse(stars))
+        });
     }
 
     // 1. Decide.
@@ -382,6 +403,15 @@ pub fn build_plan_with_options(
         // saved: removing the entry brings the package back at once.
         if let Some(reason) = crate::settings().skip_reason(&candidate.package_id) {
             skipped.push((index, skip_row(candidate, format!("skip list: {reason}"))));
+            continue;
+        }
+        // An archived project gets no updates from us; not saved, so
+        // unarchiving brings the package back at once.
+        if repo_info
+            .get(&candidate.repo.to_ascii_lowercase())
+            .is_some_and(|info| info.archived)
+        {
+            skipped.push((index, skip_row(candidate, "review: the GitHub repository is archived".into())));
             continue;
         }
         let saved = cache
@@ -414,7 +444,30 @@ pub fn build_plan_with_options(
         to_check.push(index);
     }
 
-    // 2. Batch the GitHub release lookups.
+    if to_check.is_empty() && deferred == 0 {
+        eprintln!("plan: nothing new to check; saved results reused, no network calls");
+    }
+
+    // 2a. All open PRs once, for local duplicate checks (only if needed).
+    if options.resolve_urls && !to_check.is_empty() && options.fetch_open_prs && options.open_prs.is_none() {
+        if let Some(token) = token {
+            let started = std::time::Instant::now();
+            match crate::prcheck::open_prs(&options.target_repo, token) {
+                Ok(list) => {
+                    eprintln!(
+                        "plan: {} open PRs in {} fetched in {:.1}s",
+                        list.len(),
+                        options.target_repo,
+                        started.elapsed().as_secs_f64()
+                    );
+                    options.open_prs = Some(list);
+                }
+                Err(error) => eprintln!("warning: open PR list failed ({error}); searching per package"),
+            }
+        }
+    }
+
+    // 2b. Batch the GitHub release lookups.
     if options.resolve_urls {
         if let Some(token) = token {
             let pairs: Vec<(String, String)> = to_check

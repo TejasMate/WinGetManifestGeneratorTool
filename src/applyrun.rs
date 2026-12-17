@@ -401,6 +401,9 @@ pub fn refresh_status(state: &State, token: Option<&str>) -> Result<()> {
     }
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     let mut attention: Vec<String> = Vec::new();
+    // Labels on PRs that did not go through: which winget-pkgs checks the
+    // tool's commands fail most.
+    let mut problem_labels: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for (package_id, version, url) in &prs {
         match fetch_pr_status(url, token) {
             Ok(status) => {
@@ -408,6 +411,9 @@ pub fn refresh_status(state: &State, token: Option<&str>) -> Result<()> {
                 state.set_pr_state(package_id, version, &status.state, &labels)?;
                 *counts.entry(status.state.clone()).or_default() += 1;
                 if ["waiting-on-you", "validation-failed", "closed"].contains(&status.state.as_str()) {
+                    for label in &status.labels {
+                        *problem_labels.entry(label.clone()).or_default() += 1;
+                    }
                     attention.push(format!("  {:<18} {package_id} {version} {url} [{labels}]", status.state));
                 }
             }
@@ -421,6 +427,23 @@ pub fn refresh_status(state: &State, token: Option<&str>) -> Result<()> {
     println!("apply --status: {} PR(s)", prs.len());
     for (status, count) in &counts {
         println!("  {status:<18} {count}");
+    }
+    let merged = counts.get("merged").copied().unwrap_or(0);
+    let closed = counts.get("closed").copied().unwrap_or(0);
+    if merged + closed > 0 {
+        println!(
+            "merge rate: {merged} of {} finished PRs ({:.0}%)",
+            merged + closed,
+            100.0 * merged as f64 / (merged + closed) as f64
+        );
+    }
+    if !problem_labels.is_empty() {
+        let mut labels: Vec<(&String, &usize)> = problem_labels.iter().collect();
+        labels.sort_by(|a, b| b.1.cmp(a.1));
+        println!("labels on closed, failed and waiting PRs:");
+        for (label, count) in labels.into_iter().take(12) {
+            println!("  {count:>4} {label}");
+        }
     }
     if !attention.is_empty() {
         println!("needs a look:");

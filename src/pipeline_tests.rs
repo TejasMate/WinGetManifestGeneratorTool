@@ -161,6 +161,7 @@ fn offline_pipeline_from_manifests_to_plan() {
             my_login: None,
             fixed_releases: fixed,
             open_prs: Some(Vec::new()),
+            fetch_open_prs: false,
             pacer: Default::default(),
         },
         Some(&state),

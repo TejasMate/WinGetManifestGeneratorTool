@@ -17,7 +17,7 @@ use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-pub const HEADER: [&str; 20] = [
+pub const HEADER: [&str; 25] = [
     "PackageIdentifier",
     "WinGetVersion",
     "SourceType",
@@ -38,6 +38,11 @@ pub const HEADER: [&str; 20] = [
     "PlanDetail",
     "Stage",
     "Reason",
+    "RepoArchived",
+    "RepoNow",
+    "Stars",
+    "TagPattern",
+    "PatternConfidence",
 ];
 
 /// Plan results by lower-case package id: (status, detail).
@@ -87,6 +92,9 @@ pub fn write(
     let fetch_info = state.repo_fetch_info()?;
     let vanity: HashSet<String> = state.vanity_packages().unwrap_or_default().into_iter().collect();
     let plan = load_plan_results(plan_dir);
+    // Saved by the plan (no network here).
+    let repo_info = state.repo_infos(f64::MAX);
+    let stored_tags = state.all_tags();
 
     // Siblings per repository, for the shared-repo rules of the sweep.
     let mut per_repo: HashMap<&str, Vec<&PackageRef>> = HashMap::new();
@@ -162,7 +170,17 @@ pub fn write(
                     > 1
             })
             .unwrap_or(false);
-        let picked = tagpick::pick(&tags, &package.package_id, &package.winget_version, siblings_differ);
+        let learn_tags = crate::alltags::for_learning(stored_tags.get(&package.github_repo.to_ascii_lowercase()), &tags);
+        let pattern = crate::patterns::learn_for(&package.package_id, &package.versions, &learn_tags);
+        let decision = tagpick::pick_with_pattern(
+            &tags,
+            &package.package_id,
+            &package.winget_version,
+            siblings_differ,
+            pattern.as_ref(),
+        );
+        let pattern_review = decision.review.clone();
+        let picked = decision.pick;
 
         let (tag_filter, behind, mut stage, mut reason): (String, String, &str, String) = if kind == "none" {
             ("".into(), "".into(), "index", "no supported source (GitHub, GitLab, Gitea/Forgejo, Bitbucket, SourceForge, SourceHut, latest.yml)".to_string())
@@ -204,6 +222,10 @@ pub fn write(
             )
         };
 
+        if let Some(why) = pattern_review {
+            stage = "review";
+            reason = why;
+        }
         // Version style: padded when safe, else the package needs review.
         let mut fitted_version = String::new();
         if let Some(found) = &picked {
@@ -217,6 +239,7 @@ pub fn write(
             }
         }
 
+        let info = repo_info.get(&package.github_repo.to_ascii_lowercase());
         let (plan_status, plan_detail) = plan.get(&lower).cloned().unwrap_or_default();
         if stage == "behind" && !plan_status.is_empty() {
             if plan_status == "planned" {
@@ -259,6 +282,15 @@ pub fn write(
             plan_detail.as_str(),
             stage,
             reason.as_str(),
+            info.map(|i| if i.archived { "true" } else { "false" }).unwrap_or(""),
+            info.and_then(|i| i.moved_to(&package.github_repo)).unwrap_or(""),
+            &info.map(|i| i.stars.to_string()).unwrap_or_default(),
+            &pattern.as_ref().map(|p| p.describe()).unwrap_or_default(),
+            &match (&pattern, tags.is_empty()) {
+                (Some(p), _) => p.confidence(),
+                (None, false) => "none: no WinGet version appears as a tag".to_string(),
+                (None, true) => String::new(),
+            },
         ])?;
     }
     writer.flush()?;
@@ -266,3 +298,82 @@ pub fn write(
     counts.sort_by_key(|entry| std::cmp::Reverse(entry.1));
     Ok((packages.len(), counts))
 }
+
+/// A self-contained HTML page for a debug CSV: search box, stage filter,
+/// sortable columns. Works offline (no scripts or styles from the web).
+pub fn write_html(csv_path: &Path, html_path: &Path) -> Result<()> {
+    let mut reader = csv::Reader::from_path(csv_path)?;
+    let header: Vec<String> = reader.headers()?.iter().map(str::to_string).collect();
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for record in reader.records() {
+        rows.push(record?.iter().map(str::to_string).collect());
+    }
+    let data = serde_json::json!({ "header": header, "rows": rows }).to_string();
+    // Keep `</script>` in data from ending the script block.
+    let data = data.replace("</", "<\\/");
+    let page = HTML_TEMPLATE.replace("__DATA__", &data);
+    std::fs::write(html_path, page)?;
+    Ok(())
+}
+
+const HTML_TEMPLATE: &str = r##"<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>winget-tool packages</title>
+<style>
+ body{font:14px system-ui,sans-serif;margin:16px;color:#1f2328;background:#fff}
+ header{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+ input,select{font:inherit;padding:6px 8px;border:1px solid #c8ccd1;border-radius:6px}
+ input{min-width:280px}
+ #count{color:#59636e}
+ table{border-collapse:collapse;width:100%}
+ th,td{border-bottom:1px solid #e3e6e8;padding:4px 8px;text-align:left;vertical-align:top}
+ th{position:sticky;top:0;background:#f6f8fa;cursor:pointer;white-space:nowrap}
+ td{max-width:420px;overflow-wrap:anywhere}
+ .stage{font-weight:600}
+ @media (prefers-color-scheme:dark){body{background:#0d1117;color:#e6edf3}th{background:#161b22}
+  th,td{border-color:#30363d}input,select{background:#0d1117;color:#e6edf3;border-color:#30363d}}
+</style></head><body>
+<header>
+ <input id="q" type="search" placeholder="Search package, repo, reason..." autofocus>
+ <select id="stage"><option value="">All stages</option></select>
+ <select id="cols"><option value="main">Main columns</option><option value="all">All columns</option></select>
+ <span id="count"></span>
+</header>
+<table><thead><tr id="head"></tr></thead><tbody id="body"></tbody></table>
+<script>
+const DATA = __DATA__;
+const H = DATA.header, R = DATA.rows;
+const MAIN = ["PackageIdentifier","WinGetVersion","SourceType","GitHubRepo","UpstreamTag","UpstreamVersion","Stage","Reason","TagPattern","PatternConfidence","PlanStatus","Stars"];
+const col = n => H.indexOf(n);
+const stageIx = col("Stage");
+const stages = [...new Set(R.map(r => r[stageIx]))].sort();
+const sel = document.getElementById("stage");
+for (const s of stages) { const o = document.createElement("option"); o.value = s;
+  o.textContent = s + " (" + R.filter(r => r[stageIx] === s).length + ")"; sel.append(o); }
+let sortIx = -1, sortDir = 1;
+function render() {
+  const q = document.getElementById("q").value.toLowerCase().trim();
+  const st = sel.value;
+  const show = document.getElementById("cols").value === "all" ? H.map((_, i) => i) : MAIN.map(col).filter(i => i >= 0);
+  let rows = R.filter(r => (!st || r[stageIx] === st) && (!q || r.some(c => c.toLowerCase().includes(q))));
+  if (sortIx >= 0) rows = rows.slice().sort((a, b) => {
+    const x = a[sortIx], y = b[sortIx], nx = parseFloat(x), ny = parseFloat(y);
+    return (!isNaN(nx) && !isNaN(ny) ? nx - ny : x.localeCompare(y)) * sortDir; });
+  document.getElementById("count").textContent = rows.length + " of " + R.length + " packages" + (rows.length > 1000 ? " (first 1000 shown)" : "");
+  const head = document.getElementById("head"); head.innerHTML = "";
+  for (const i of show) { const th = document.createElement("th");
+    th.textContent = H[i] + (i === sortIx ? (sortDir > 0 ? " ▲" : " ▼") : "");
+    th.onclick = () => { sortDir = sortIx === i ? -sortDir : 1; sortIx = i; render(); }; head.append(th); }
+  const body = document.getElementById("body"); body.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  for (const r of rows.slice(0, 1000)) { const tr = document.createElement("tr");
+    for (const i of show) { const td = document.createElement("td"); td.textContent = r[i];
+      if (i === stageIx) td.className = "stage"; tr.append(td); } frag.append(tr); }
+  body.append(frag);
+}
+for (const id of ["q", "stage", "cols"]) document.getElementById(id).addEventListener("input", render);
+render();
+</script></body></html>
+"##;
+

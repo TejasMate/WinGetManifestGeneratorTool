@@ -33,6 +33,8 @@ pub struct CurrentInstaller {
     pub architecture: Option<String>,
     /// `portable`, or a zip whose nested installer is portable.
     pub portable: bool,
+    /// The manifest's InstallerType (root default applied), lower case.
+    pub installer_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +86,7 @@ pub fn parse_current(text: &str) -> Vec<CurrentInstaller> {
             .into_iter()
             .map(|installer| CurrentInstaller {
                 portable: installer.is_portable(),
+                installer_type: installer.installer_type.clone(),
                 url: installer.url,
                 architecture: installer.architecture,
             })
@@ -107,6 +110,7 @@ pub fn parse_current_lines(text: &str) -> Vec<CurrentInstaller> {
                 url: found,
                 architecture: architecture.take(),
                 portable: false,
+                installer_type: None,
             });
         }
         *architecture = None;
@@ -381,6 +385,7 @@ mod tests {
             url: url.to_string(),
             architecture: architecture.map(str::to_string),
             portable: false,
+            installer_type: None,
         }
     }
 
@@ -404,11 +409,15 @@ Installers:
   InstallerUrl: https://e.com/a-arm64.exe
 ManifestType: installer
 ";
+        let with_type = |url: &str, arch: &str| CurrentInstaller {
+            installer_type: Some("nullsoft".to_string()),
+            ..installer(url, Some(arch))
+        };
         assert_eq!(
             parse_current(text),
             vec![
-                installer("https://e.com/a-x64.exe", Some("x64")),
-                installer("https://e.com/a-arm64.exe", Some("arm64")),
+                with_type("https://e.com/a-x64.exe", "x64"),
+                with_type("https://e.com/a-arm64.exe", "arm64"),
             ]
         );
     }

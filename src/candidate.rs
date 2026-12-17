@@ -112,6 +112,9 @@ pub struct PlanOptions {
     /// Every open PR of the target repository, fetched once per run.
     /// `None` when it could not be fetched (then each package is searched).
     pub open_prs: Option<Vec<crate::prcheck::PrHit>>,
+    /// Fetch the open-PR list inside the plan when `open_prs` is empty and
+    /// at least one candidate needs checking.
+    pub fetch_open_prs: bool,
     /// Shared pacing for parallel checks.
     pub pacer: Pacer,
 }
@@ -288,6 +291,24 @@ pub fn check(
             .collect();
         crate::filecheck::check(&pairs, &release.asset_info, options.settings.max_size_change)
             .map_err(|why| format!("file check: {why}"))?;
+    }
+    // Installer type: a new file of another kind (Inno -> NSIS, MSI ->
+    // EXE) makes komac fail or produce a wrong manifest.
+    if options.settings.type_check {
+        for (new_url, old_url) in matched.urls.iter().zip(matched.replaces.iter()) {
+            let current_type = installers
+                .iter()
+                .find(|installer| installer.url.eq_ignore_ascii_case(old_url))
+                .and_then(|installer| installer.installer_type.as_deref());
+            if crate::filecheck::comparable(current_type.unwrap_or("")).is_none() {
+                continue;
+            }
+            if let Some(sniffed) = crate::filecheck::sniff_type(new_url) {
+                if let Some((was, now)) = crate::filecheck::type_change(current_type, sniffed) {
+                    return Err(format!("review: installer type changed from {was} to {now}: {new_url}"));
+                }
+            }
+        }
     }
 
     let (matched_count, matched_needed) = (matched.urls.len(), matched.needed);

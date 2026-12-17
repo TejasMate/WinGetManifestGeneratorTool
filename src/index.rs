@@ -39,6 +39,9 @@ pub struct PackageRef {
     pub github_repo: String,
     pub manifest_path: PathBuf,
     pub extra_source: String,
+    /// Every version folder WinGet has for the package, for learning its
+    /// tag pattern (`patterns`).
+    pub versions: Vec<String>,
 }
 
 fn repo_regex() -> &'static Regex {
@@ -101,6 +104,10 @@ pub fn scan(manifests_root: &Path) -> anyhow::Result<Vec<PackageRef>> {
     let entries: Vec<(String, String, PathBuf)> =
         crate::filelist::list_files(manifests_root, "index");
 
+    let mut all_versions: HashMap<String, Vec<String>> = HashMap::new();
+    for (id, version, _path) in &entries {
+        all_versions.entry(id.clone()).or_default().push(version.clone());
+    }
     let reduce_started = std::time::Instant::now();
     let newest: HashMap<String, (String, PathBuf)> = entries
         .into_par_iter()
@@ -128,12 +135,14 @@ pub fn scan(manifests_root: &Path) -> anyhow::Result<Vec<PackageRef>> {
             let text = String::from_utf8_lossy(&bytes);
             let github_repo = extract_github_repo(&text);
             let extra_source = crate::extra_sources::source_for(&text);
+            let versions = all_versions.get(&package_id).cloned().unwrap_or_default();
             PackageRef {
                 package_id,
                 winget_version,
                 github_repo,
                 manifest_path,
                 extra_source,
+                versions,
             }
         })
         .collect();

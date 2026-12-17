@@ -112,9 +112,103 @@ pub fn still_available(urls: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// What the first bytes of an installer say it is: `msi`, `msix`, `zip`,
+/// `inno`, `nullsoft`, `burn`, or `exe` when an `.exe` shows no known
+/// marker. Only the first 2 MB are downloaded (a range request).
+pub fn sniff_type(url: &str) -> Option<&'static str> {
+    use std::io::Read;
+    let response = ureq::get(url)
+        .set("User-Agent", USER_AGENT)
+        .set("Range", "bytes=0-2097151")
+        .timeout(Duration::from_secs(60))
+        .call()
+        .ok()?;
+    let mut head = Vec::new();
+    response.into_reader().take(2 * 1024 * 1024).read_to_end(&mut head).ok()?;
+    Some(classify(&head))
+}
+
+/// Classify an installer from its first bytes.
+pub fn classify(head: &[u8]) -> &'static str {
+    let contains = |needle: &[u8]| head.windows(needle.len()).any(|window| window == needle);
+    if head.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+        "msi"
+    } else if head.starts_with(b"PK\x03\x04") {
+        if contains(b"AppxManifest.xml") || contains(b"AppxBlockMap.xml") || contains(b"AppxBundleManifest") {
+            "msix"
+        } else {
+            "zip"
+        }
+    } else if head.starts_with(b"MZ") {
+        if contains(b"Inno Setup") || contains(b"rDlPtS") {
+            "inno"
+        } else if contains(b"NullsoftInst") {
+            "nullsoft"
+        } else if contains(b".wixburn") {
+            "burn"
+        } else {
+            "exe"
+        }
+    } else {
+        "unknown"
+    }
+}
+
+/// Map a manifest InstallerType to what [`classify`] can tell apart.
+/// `None` for types the first bytes cannot confirm (exe, portable, ...).
+pub fn comparable(installer_type: &str) -> Option<&'static str> {
+    match installer_type {
+        "msi" | "wix" => Some("msi"),
+        "msix" | "appx" => Some("msix"),
+        "zip" => Some("zip"),
+        "inno" => Some("inno"),
+        "nullsoft" => Some("nullsoft"),
+        "burn" => Some("burn"),
+        _ => None,
+    }
+}
+
+/// The type change between the current installer and the new file, when
+/// both are known and differ: (current, new).
+pub fn type_change(current: Option<&str>, sniffed: &str) -> Option<(String, String)> {
+    let current = comparable(current?)?;
+    if ["exe", "unknown"].contains(&sniffed) || current == sniffed {
+        return None;
+    }
+    Some((current.to_string(), sniffed.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classifies_installer_heads() {
+        let mut msi = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+        msi.extend_from_slice(&[0; 16]);
+        assert_eq!(classify(&msi), "msi");
+        assert_eq!(classify(b"PK\x03\x04....AppxManifest.xml"), "msix");
+        assert_eq!(classify(b"PK\x03\x04....readme.txt"), "zip");
+        assert_eq!(classify(b"MZ....This installation was built with Inno Setup."), "inno");
+        assert_eq!(classify(b"MZ........NullsoftInst...."), "nullsoft");
+        assert_eq!(classify(b"MZ.....wixburn..."), "burn");
+        assert_eq!(classify(b"MZ.....nothing"), "exe");
+        // Known and different: a change. Unclear: never.
+        assert_eq!(type_change(Some("inno"), "nullsoft"), Some(("inno".into(), "nullsoft".into())));
+        assert_eq!(type_change(Some("wix"), "msi"), None);
+        assert_eq!(type_change(Some("inno"), "exe"), None);
+        assert_eq!(type_change(Some("exe"), "inno"), None);
+        assert_eq!(type_change(None, "msi"), None);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_sniff_known_installers() {
+        // Inno (Git for Windows), NSIS (Notepad++), MSI (GitHub CLI).
+        assert_eq!(sniff_type("https://github.com/git-for-windows/git/releases/download/v2.47.0.windows.1/Git-2.47.0-64-bit.exe"), Some("inno"));
+        assert_eq!(sniff_type("https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.7/npp.8.7.Installer.x64.exe"), Some("nullsoft"));
+        assert_eq!(sniff_type("https://github.com/cli/cli/releases/download/v2.40.0/gh_2.40.0_windows_amd64.msi"), Some("msi"));
+    }
 
     #[test]
     fn size_rules() {
