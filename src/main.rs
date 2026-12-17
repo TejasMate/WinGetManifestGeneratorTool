@@ -15,6 +15,7 @@ mod index;
 mod komac;
 mod manifest;
 mod prcheck;
+mod releases;
 mod state;
 mod tagpick;
 mod vanity;
@@ -25,7 +26,7 @@ use clap::{Parser, Subcommand};
 use rayon::prelude::*;
 use state::{Emission, State};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use version::is_newer;
 
@@ -139,6 +140,10 @@ struct Cli {
     /// Settings file. Default: winget-tool.toml in the current folder, if present
     #[arg(long, global = true)]
     config: Option<PathBuf>,
+    /// Do not look for uncommitted manifests in winget-pkgs (faster; the
+    /// default under CI=true, where the clone is always fresh)
+    #[arg(long, global = true)]
+    no_untracked: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -329,6 +334,9 @@ enum Command {
         /// Print the saved run log and exit
         #[arg(long)]
         log: bool,
+        /// Run only the items whose last result was `failed`
+        #[arg(long)]
+        only_failed: bool,
     },
 
     /// One CSV row per WinGet package with every stage's result (no network;
@@ -400,7 +408,7 @@ enum FileOutput {
     Single(PathBuf),
 }
 
-fn is_jsonl(path: &PathBuf) -> bool {
+fn is_jsonl(path: &Path) -> bool {
     path.extension()
         .and_then(|value| value.to_str())
         .map(|ext| ext.eq_ignore_ascii_case("jsonl"))
@@ -421,7 +429,7 @@ fn vanity_file_output(out: &Option<PathBuf>, output: &Option<PathBuf>) -> Option
     output.clone().or_else(|| out.clone())
 }
 
-fn ensure_parent(path: &PathBuf) -> Result<()> {
+fn ensure_parent(path: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
@@ -449,7 +457,7 @@ where
 
 /// Proof note next to an output file: `<path>.prov.json` with commit,
 /// time, counts and tool version. Failures are silent; the file is extra.
-fn write_proof_note(path: &PathBuf, extra: serde_json::Value) {
+fn write_proof_note(path: &Path, extra: serde_json::Value) {
     let mut data = serde_json::json!({
         "tool": concat!("winget-tool/", env!("CARGO_PKG_VERSION")),
         "generated_at": now_iso(),
@@ -598,7 +606,7 @@ fn stored_vanity_counts(state: &State) -> Option<serde_json::Value> {
 
 fn load_index(
     state: &State,
-    repo_root: &PathBuf,
+    repo_root: &Path,
     rebuild: bool,
     commit: &Option<String>,
 ) -> Result<(Vec<index::PackageRef>, bool)> {
@@ -650,7 +658,7 @@ fn load_index(
 /// keyed by lower-case package identifier.
 fn current_manifests_for(
     candidates: &[komac::Candidate],
-    repo_root: &PathBuf,
+    repo_root: &Path,
 ) -> HashMap<String, komac::CurrentManifest> {
     let wanted: std::collections::HashSet<String> = candidates
         .iter()
@@ -979,7 +987,8 @@ fn cmd_removal_script(plan: PathBuf, output: PathBuf, repo_root: PathBuf) -> Res
     Ok(())
 }
 
-fn cmd_sweep(
+/// Everything `sweep` needs, as given on the command line.
+struct SweepArgs {
     repo_root: PathBuf,
     db: PathBuf,
     file_output: FileOutput,
@@ -995,7 +1004,26 @@ fn cmd_sweep(
     tags_only: bool,
     rebuild_index: bool,
     force_extra: bool,
-) -> Result<()> {
+}
+
+fn cmd_sweep(args: SweepArgs) -> Result<()> {
+    let SweepArgs {
+        repo_root,
+        db,
+        file_output,
+        vanity_csv,
+        no_vanity,
+        vanity_only,
+        packages,
+        repos,
+        limit,
+        workers,
+        ttl_hours,
+        force,
+        tags_only,
+        rebuild_index,
+        force_extra,
+    } = args;
     let started = std::time::Instant::now();
     let state = State::open(&db)?;
     let commit = repo_commit(&repo_root);
@@ -1436,6 +1464,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let loaded = config::Config::load(cli.config.as_deref())?;
     let _ = CONFIG.set(loaded);
+    filelist::set_skip_untracked(cli.no_untracked);
     match cli.command {
         Command::VersionCmp { left, right } => {
             let ordering = version::compare_versions(&left, &right);
@@ -1452,8 +1481,7 @@ fn main() -> Result<()> {
             } else {
                 None
             };
-            if probe_url.is_some() {
-                let url = probe_url.unwrap();
+            if let Some(url) = probe_url {
                 println!(
                     "latest.yml/latest.json={:?} urls={:?}",
                     extra_sources::latest_yml(&url),
@@ -1547,10 +1575,10 @@ fn main() -> Result<()> {
             tags_only,
             rebuild_index,
             force_extra,
-        } => cmd_sweep(
-            root(repo_root),
-            db_path(db),
-            sweep_file_output(&out, &output),
+        } => cmd_sweep(SweepArgs {
+            repo_root: root(repo_root),
+            db: db_path(db),
+            file_output: sweep_file_output(&out, &output),
             vanity_csv,
             no_vanity,
             vanity_only,
@@ -1563,7 +1591,7 @@ fn main() -> Result<()> {
             tags_only,
             rebuild_index,
             force_extra,
-        ),
+        }),
         Command::Plan {
             csv,
             out,
@@ -1625,10 +1653,20 @@ fn main() -> Result<()> {
                 }
                 None => HashMap::new(),
             };
+            // Non-GitHub sources come from the index (`gitlab:<url>` etc.).
+            let extra_sources: HashMap<String, String> = match &cache {
+                Some(state) => state
+                    .cached_index()?
+                    .into_iter()
+                    .filter(|package| !package.extra_source.is_empty())
+                    .map(|package| (package.package_id.to_ascii_lowercase(), package.extra_source))
+                    .collect(),
+                None => HashMap::new(),
+            };
             let mut plan_settings = config.plan.clone();
             plan_settings.allow_prerelease |= allow_prerelease;
             plan_settings.pr_check &= !no_pr_check;
-            let (items, skipped) = komac::build_plan_with_options(
+            let (items, skipped, new_items) = komac::build_plan_with_options(
                 &candidates,
                 token.as_deref(),
                 komac::PlanOptions {
@@ -1641,11 +1679,13 @@ fn main() -> Result<()> {
                     target_repo: config.target_repo.clone(),
                     max_checks,
                     force,
+                    extra_sources,
                 },
                 cache.as_ref(),
             );
             let (json_path, text_path) = komac::write_plan(&items, &out)?;
             let skipped_path = komac::write_skipped(&skipped, &out)?;
+            let new_path = komac::write_new(&new_items, &out)?;
             println!(
                 "plan: {} candidates -> {} planned, {} skipped",
                 candidates.len(),
@@ -1655,6 +1695,11 @@ fn main() -> Result<()> {
             println!("      plan    : {}", json_path.display());
             println!("      commands: {}", text_path.display());
             println!("      skipped : {} (reason per package)", skipped_path.display());
+            println!(
+                "      new     : {} ({} new since the last run)",
+                new_path.display(),
+                new_items.len()
+            );
             Ok(())
         }
         Command::Vanity {
@@ -1967,7 +2012,7 @@ fn main() -> Result<()> {
         Command::RemovalScript { plan, output, repo_root } => {
             cmd_removal_script(plan, output, root(repo_root))
         }
-        Command::Apply { plan, yes, db, fresh, log } => {
+        Command::Apply { plan, yes, db, fresh, log, only_failed } => {
             let state = State::open(&db_path(db))?;
             if log {
                 let rows = state.apply_results()?;
@@ -1993,6 +2038,9 @@ fn main() -> Result<()> {
                     dry_run: !yes,
                     pause_seconds: config.apply.pause_seconds,
                     fresh,
+                    only_failed,
+                    retries: config.apply.retries,
+                    retry_wait_seconds: config.apply.retry_wait_seconds,
                     token: token.as_deref(),
                     settings: &config.plan,
                     target_repo: &config.target_repo,

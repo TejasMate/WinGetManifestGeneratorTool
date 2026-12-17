@@ -21,6 +21,8 @@
 //!
 //! [apply]
 //! pause_seconds = 0            # wait between komac submissions
+//! retries = 2                  # extra tries after a temporary komac failure
+//! retry_wait_seconds = 30      # first wait; doubles for each later try
 //! ```
 
 use anyhow::{Context, Result};
@@ -58,10 +60,15 @@ pub struct PlanConfig {
     pub recheck_hours: f64,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ApplyConfig {
     pub pause_seconds: u64,
+    /// Extra tries when komac fails for a temporary reason (network,
+    /// rate limit, server error). 0 turns retries off.
+    pub retries: u32,
+    /// Wait before the first retry; doubles for each later one.
+    pub retry_wait_seconds: u64,
 }
 
 impl Default for Config {
@@ -73,6 +80,16 @@ impl Default for Config {
             target_repo: "microsoft/winget-pkgs".to_string(),
             plan: PlanConfig::default(),
             apply: ApplyConfig::default(),
+        }
+    }
+}
+
+impl Default for ApplyConfig {
+    fn default() -> Self {
+        Self {
+            pause_seconds: 0,
+            retries: 2,
+            retry_wait_seconds: 30,
         }
     }
 }

@@ -182,8 +182,7 @@ pub fn write(
         } else if !is_newer(&raw_best, &package.winget_version) {
             ("up-to-date".into(), "no".into(), "up-to-date", "WinGet already has the newest upstream version".to_string())
         } else {
-            let pin = tagpick::pins_major(&package.package_id, &package.winget_version, siblings_differ);
-            let verdict = match tagpick::judge(&raw_best, &package.package_id, &package.winget_version, pin) {
+            let verdict = match tagpick::judge(&raw_best, &package.package_id, &package.winget_version, siblings_differ) {
                 Err(why) => format!("{why:?}"),
                 Ok(_) => "Other".to_string(),
             };

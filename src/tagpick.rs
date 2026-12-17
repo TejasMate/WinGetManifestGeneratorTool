@@ -93,12 +93,48 @@ fn major(version: &str) -> Option<String> {
     Some(if trimmed.is_empty() { "0".to_string() } else { trimmed.to_string() })
 }
 
-/// True when the identifier pins a major line, for example
-/// `SAP.SapMachine.17.JDK` or `Python.Python.3.12` with version `17.x`/`3.12.x`.
-fn id_pins_major(package_id: &str, current_major: &str) -> bool {
-    package_id
-        .split('.')
-        .any(|segment| segment == current_major)
+/// Leading numbers of a version (`8.1.25-0` gives 8, 1, 25), without
+/// leading zeros, stopping at the first part that is not a plain number.
+fn leading_numbers(version: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in split_prefix(version).1.split('.') {
+        let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            break;
+        }
+        let trimmed = digits.trim_start_matches('0');
+        out.push(if trimmed.is_empty() { "0".to_string() } else { trimmed.to_string() });
+        if digits.len() != part.len() {
+            break;
+        }
+    }
+    out
+}
+
+/// How many leading version numbers this package keeps fixed.
+///
+/// The identifier names a line when it contains the version's leading
+/// numbers as consecutive segments: `SAP.SapMachine.17.JDK` (17.x),
+/// `Python.Python.3.12` (3.12.x), `ApacheFriends.Xampp.8.1` (8.1.x). Packages
+/// that share a repository on different majors keep at least the major.
+pub fn pinned_parts(package_id: &str, current: &str, siblings_differ: bool) -> usize {
+    let numbers = leading_numbers(current);
+    let segments: Vec<&str> = package_id.split('.').collect();
+    let mut pinned = 0;
+    for length in (1..=numbers.len()).rev() {
+        let wanted = &numbers[..length];
+        let found = segments
+            .windows(length)
+            .any(|window| window.iter().zip(wanted).all(|(segment, number)| segment == number));
+        if found {
+            pinned = length;
+            break;
+        }
+    }
+    if siblings_differ && !numbers.is_empty() {
+        pinned = pinned.max(1);
+    }
+    pinned
 }
 
 /// Clean version text from a tag body: trim leftover separators.
@@ -139,7 +175,11 @@ pub enum Reject {
 }
 
 /// Judge one tag for one package.
-pub fn judge(tag: &str, package_id: &str, current: &str, pin_major: bool) -> Result<String, Reject> {
+///
+/// `siblings_differ`: other packages fed by the same repository sit on a
+/// different major, so this one keeps its major. Lines named in the
+/// identifier are always kept (see [`pinned_parts`]).
+pub fn judge(tag: &str, package_id: &str, current: &str, siblings_differ: bool) -> Result<String, Reject> {
     let (prefix, body) = split_prefix(tag);
     if body.is_empty() {
         return Err(Reject::NoDigits);
@@ -162,7 +202,12 @@ pub fn judge(tag: &str, package_id: &str, current: &str, pin_major: bool) -> Res
         if gap >= 3 {
             return Err(Reject::Shape);
         }
-        if pin_major && tag_major != current_major {
+    }
+    let pinned = pinned_parts(package_id, current, siblings_differ);
+    if pinned > 0 {
+        let tag_numbers = leading_numbers(&version);
+        let current_numbers = leading_numbers(current);
+        if tag_numbers.len() < pinned || tag_numbers[..pinned] != current_numbers[..pinned] {
             return Err(Reject::MajorLine);
         }
     }
@@ -172,24 +217,15 @@ pub fn judge(tag: &str, package_id: &str, current: &str, pin_major: bool) -> Res
     Ok(version)
 }
 
-/// True when this package must stay on its current major line.
-pub fn pins_major(package_id: &str, current: &str, siblings_differ: bool) -> bool {
-    match major(split_prefix(current).1) {
-        Some(current_major) => siblings_differ || id_pins_major(package_id, &current_major),
-        None => false,
-    }
-}
-
 /// Choose the newest acceptable tag for one package.
 ///
 /// `siblings_differ` is true when other packages fed by the same repository
 /// sit on a different major version; then each package stays on its own
 /// major line, as it does when the identifier names the major.
 pub fn pick(tags: &[String], package_id: &str, current: &str, siblings_differ: bool) -> Option<Pick> {
-    let pin_major = pins_major(package_id, current, siblings_differ);
     let mut best: Option<Pick> = None;
     for tag in tags {
-        let Ok(version) = judge(tag, package_id, current, pin_major) else {
+        let Ok(version) = judge(tag, package_id, current, siblings_differ) else {
             continue;
         };
         let better = match &best {
@@ -321,6 +357,18 @@ mod tests {
         // Siblings on other majors pin the line too.
         let sibling = pick(&tags(&["v1.2", "v2.0"]), "Foo.App", "1.1", true).unwrap();
         assert_eq!(sibling.version, "1.2");
+    }
+
+    #[test]
+    fn keeps_lines_named_in_the_identifier() {
+        assert_eq!(pinned_parts("ApacheFriends.Xampp.8.1", "8.1.25-0", false), 2);
+        assert_eq!(pinned_parts("Python.Python.3.12", "3.12.7", false), 2);
+        assert_eq!(pinned_parts("SAP.SapMachine.17.JDK", "17.0.9", false), 1);
+        assert_eq!(pinned_parts("Microsoft.VisualStudio.2022.Community", "17.12.3", false), 0);
+        assert_eq!(pinned_parts("Foo.App", "1.1", true), 1);
+        assert_eq!(judge("8.2.12", "ApacheFriends.Xampp.8.1", "8.1.25-0", false), Err(Reject::MajorLine));
+        assert_eq!(judge("8.1.26", "ApacheFriends.Xampp.8.1", "8.1.25", false), Ok("8.1.26".to_string()));
+        assert_eq!(judge("v3.13.0", "Python.Python.3.12", "3.12.7", false), Err(Reject::MajorLine));
     }
 
     #[test]

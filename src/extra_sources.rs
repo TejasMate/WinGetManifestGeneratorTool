@@ -129,7 +129,7 @@ pub fn forge_repo(url: &str) -> Option<(String, String, String)> {
     let lower = url.to_ascii_lowercase();
     let after_scheme = lower.split("://").nth(1)?;
     let mut parts = after_scheme.split('/');
-    let host = parts.next()?.trim_end_matches(|c: char| c == '?' || c == '#' || c == ':');
+    let host = parts.next()?.trim_end_matches(['?', '#', ':']);
     let host = host.split(':').next().unwrap_or(host);
     let is_forge_host = FORGE_HOSTS.contains(&host)
         || host.contains("forgejo")

@@ -18,3 +18,5 @@ recheck_hours = 24.0                 # reuse a saved plan result for the same pa
 
 [apply]
 pause_seconds = 0                    # wait between komac submissions
+retries = 2                          # extra tries after a temporary komac failure (network, rate limit)
+retry_wait_seconds = 30              # first wait; doubles for each later try

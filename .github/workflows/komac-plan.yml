@@ -82,13 +82,22 @@ jobs:
             echo "\`winget-tool apply --plan komac_plan.json\` (dry run), then add \`--yes\`;"
             echo "it checks for new PRs and missing files again right before komac."
             echo
+            if [ -s data/komac_plan_new.txt ]; then
+              echo "### New since the last run: $(grep -c . data/komac_plan_new.txt)"
+              echo '```'
+              cat data/komac_plan_new.txt
+              echo '```'
+            else
+              echo "### Nothing new since the last run"
+            fi
             if [ -s data/komac_plan.txt ]; then
-              echo "**$(grep -c . data/komac_plan.txt) command(s)**"
+              echo
+              echo "<details><summary>All current commands: $(grep -c . data/komac_plan.txt)</summary>"
+              echo
               echo '```'
               cat data/komac_plan.txt
               echo '```'
-            else
-              echo "No commands this run."
+              echo "</details>"
             fi
             if [ -f data/komac_skipped.csv ]; then
               echo
@@ -105,6 +114,7 @@ jobs:
         with:
           name: komac-plan-${{ github.run_number }}
           path: |
+            data/komac_plan_new.txt
             data/komac_plan.txt
             data/komac_plan.json
             data/komac_skipped.csv

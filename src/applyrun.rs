@@ -24,6 +24,11 @@ pub struct ApplyOptions<'a> {
     pub pause_seconds: u64,
     /// Ignore saved results and try every item again.
     pub fresh: bool,
+    /// Run only items whose last result was `failed`.
+    pub only_failed: bool,
+    /// Extra tries after a temporary failure, and the first wait.
+    pub retries: u32,
+    pub retry_wait_seconds: u64,
     pub token: Option<&'a str>,
     pub settings: &'a crate::config::PlanConfig,
     pub target_repo: &'a str,
@@ -69,8 +74,11 @@ fn run_komac(item: &PlanItem, dry_run: bool) -> std::io::Result<(bool, i32, Vec<
         .arg("--version")
         .arg(&item.version)
         .arg("--urls")
-        .args(&item.urls)
-        .arg("--submit");
+        .args(&item.urls);
+    if let Some(url) = &item.release_notes_url {
+        command.arg("--release-notes-url").arg(url);
+    }
+    command.arg("--submit");
     if dry_run {
         command.arg("--dry-run");
     }
@@ -109,6 +117,33 @@ fn run_komac(item: &PlanItem, dry_run: bool) -> std::io::Result<(bool, i32, Vec<
     Ok((status.success(), status.code().unwrap_or(-1), lines))
 }
 
+/// True when komac's output points at a passing problem (network, rate
+/// limit, server error) rather than at the manifest or the package.
+pub fn is_temporary_failure(lines: &[String]) -> bool {
+    const MARKERS: [&str; 16] = [
+        "rate limit",
+        "secondary rate",
+        "timed out",
+        "timeout",
+        "connection reset",
+        "connection refused",
+        "connection closed",
+        "error sending request",
+        "dns error",
+        "temporarily unavailable",
+        "502 bad gateway",
+        "503 service unavailable",
+        "504 gateway",
+        "500 internal server error",
+        "tls handshake",
+        "unexpected eof",
+    ];
+    lines.iter().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        MARKERS.iter().any(|marker| lower.contains(marker))
+    })
+}
+
 fn last_meaningful(lines: &[String]) -> String {
     lines
         .iter()
@@ -126,6 +161,14 @@ pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Resul
 
     for (index, item) in items.iter().enumerate() {
         let label = format!("[{}/{total}] {} {}", index + 1, item.package_id, item.version);
+        if options.only_failed
+            && state
+                .apply_result(&item.package_id, &item.version)
+                .map(|(status, _)| status != "failed")
+                .unwrap_or(true)
+        {
+            continue;
+        }
         if !options.fresh {
             if let Some((status, pr_url)) = state.apply_result(&item.package_id, &item.version) {
                 if status == "submitted" {
@@ -168,7 +211,21 @@ pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Resul
         );
         state.set_apply_result(run_id, &item.package_id, &item.version, "running", "", None)?;
         ran_komac = true;
-        match run_komac(item, options.dry_run) {
+        // Temporary failures (network, rate limit, server errors) are
+        // tried again after a wait that doubles each time.
+        let mut outcome = run_komac(item, options.dry_run);
+        let mut tries = 1u32;
+        while let Ok((false, _, lines)) = &outcome {
+            if tries > options.retries || !is_temporary_failure(lines) {
+                break;
+            }
+            let wait = options.retry_wait_seconds.saturating_mul(1 << (tries - 1).min(6));
+            eprintln!("{label}: temporary failure, trying again in {wait}s ({tries}/{})", options.retries);
+            std::thread::sleep(Duration::from_secs(wait));
+            tries += 1;
+            outcome = run_komac(item, options.dry_run);
+        }
+        match outcome {
             Ok((true, _, lines)) => {
                 let pr_url = find_pr_url(&lines, options.target_repo);
                 let status = if options.dry_run { "dry-run" } else { "submitted" };
@@ -190,7 +247,12 @@ pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Resul
                 }
             }
             Ok((false, code, lines)) => {
-                let detail = format!("exit {code}: {}", last_meaningful(&lines));
+                let kind = if is_temporary_failure(&lines) {
+                    format!("temporary, gave up after {tries} tries; ")
+                } else {
+                    String::new()
+                };
+                let detail = format!("{kind}exit {code}: {}", last_meaningful(&lines));
                 eprintln!("{label}: failed ({detail})");
                 state.set_apply_result(run_id, &item.package_id, &item.version, "failed", &detail, None)?;
                 summary.failed += 1;
@@ -214,6 +276,16 @@ pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_temporary_failures_apart() {
+        let lines = |text: &str| vec![text.to_string()];
+        assert!(is_temporary_failure(&lines("Error: error sending request for url (https://api.github.com/graphql)")));
+        assert!(is_temporary_failure(&lines("GitHub API rate limit exceeded")));
+        assert!(is_temporary_failure(&lines("HTTP status server error (503 Service Unavailable)")));
+        assert!(!is_temporary_failure(&lines("Error: Package Foo.Bar does not exist in winget-pkgs")));
+        assert!(!is_temporary_failure(&lines("Error: unsupported file extension")));
+    }
 
     #[test]
     fn finds_pr_link_in_komac_output() {
@@ -245,6 +317,7 @@ mod tests {
             vanity_url: false,
             published_at: None,
             checks,
+            release_notes_url: None,
         }
     }
 
@@ -264,6 +337,9 @@ mod tests {
             dry_run: true,
             pause_seconds: 0,
             fresh: false,
+            only_failed: false,
+            retries: 0,
+            retry_wait_seconds: 0,
             token: None,
             settings: &settings,
             target_repo: "microsoft/winget-pkgs",

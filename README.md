@@ -15,8 +15,8 @@ are in [`legacy/python-v0/`](legacy/python-v0/).
 |---|---|---|---|
 | Index | `index` | none | Reads the newest installer manifest of every package in a local winget-pkgs clone (packages that left winget-pkgs are dropped) and finds its source (GitHub repo, GitLab, Gitea/Forgejo/Codeberg, Bitbucket, SourceForge, SourceHut, `latest.yml`). |
 | Sweep | `sweep` | no API quota | Gets every repository's tags from the public releases feed (ETag cached) or `git ls-remote`, and picks a tag **per package**: prereleases, other components (`sdk-v5.0`), other major lines and other numbering schemes are rejected. |
-| Plan | `plan --urls` | GitHub API | Shared candidate check: version style (padded to WinGet's style when safe, else review), release flags (draft, prerelease, age), one-to-one match of the new release's files to the current installers, file check (fully uploaded, reachable, size close to the current file), current-URL reuse, and a search for an existing update PR. Writes `komac_plan.json` and `komac_skipped.csv` (reason per package). |
-| Apply | `apply` | komac | Dry run unless `--yes`. Checks each item again right before komac runs, shows komac's output live, and records every result in SQLite so a rerun resumes. |
+| Plan | `plan --urls` | GitHub API (PR search; GitHub releases) | Release files from GitHub, GitLab, Gitea/Forgejo/Codeberg or SourceForge, then the shared candidate check: version style (padded to WinGet's style when safe, else review), release flags (draft, prerelease, age), one-to-one match of the new release's files to the current installers, file check (fully uploaded, reachable, size close to the current file), current-URL reuse, and a search for an existing update PR. Writes `komac_plan.json`, `komac_plan.txt`, `komac_plan_new.txt` (new since the last run) and `komac_skipped.csv` (reason per package). Non-GitHub commands carry `--release-notes-url`. |
+| Apply | `apply` | komac | Dry run unless `--yes`. Checks each item again right before komac runs, shows komac's output live, retries temporary failures (network, rate limit), and records every result in SQLite so a rerun resumes (`--only-failed` reruns just the failures). |
 | Debug | `debug-csv` | none | One CSV row per package with every stage's result. See below. |
 
 Other commands: `vanity` (same installer URL with different hashes across
@@ -71,7 +71,12 @@ The state database travels between runs in the Actions cache. Saved plan
 results are reused for `recheck_hours` (default 24), so a run only checks new
 candidates; `--max-checks` (300 per run) spreads a large backlog over several
 runs. Locally, the same reuse applies to `plan --urls`; `--force` checks
-everything again.
+everything again. The run page shows the commands that are new since the
+last run first.
+
+Under `CI=true` (or with `--no-untracked`) the index skips the scan for
+uncommitted manifests, which takes most of the listing time (about 1 s
+instead of 24 s on a full clone).
 
 ## Configuration
 

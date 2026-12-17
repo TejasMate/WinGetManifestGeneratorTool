@@ -13,6 +13,9 @@ use std::path::Path;
 
 type Entry = (String, String, String, String);
 
+/// One file read: (package, parsed (url, sha) pairs, error, cached size/mtime).
+type ReadResult = (String, Option<Vec<(String, String)>>, Option<String>, Option<(i64, i64)>);
+
 #[derive(Debug, Clone)]
 pub struct VanityRow {
     pub package_id: String,
@@ -242,7 +245,7 @@ pub fn read_entries_report(
     let mut seen_keys: HashSet<String> = HashSet::with_capacity(total);
     let mut done = 0usize;
     for chunk in files.chunks(4096) {
-        let results: Vec<(String, Option<Vec<(String, String)>>, Option<String>, Option<(i64, i64)>)> = chunk
+        let results: Vec<ReadResult> = chunk
             .par_iter()
             .map(|(package_id, _version, path)| {
                 let key = file_key(path);
@@ -370,28 +373,26 @@ fn parse_package_ids(text: &str) -> HashSet<String> {
             .position(|name| name.trim().eq_ignore_ascii_case("DistinctSha256Count"))
     });
     let mut set = HashSet::new();
-    for row in reader.records() {
-        if let Ok(row) = row {
-            let is_different_hash = if let Some(idx) = kind_idx {
-                row.get(idx)
-                    .map(|kind| kind.trim().eq_ignore_ascii_case("different-hash"))
-                    .unwrap_or(false)
-            } else if let Some(idx) = distinct_idx {
-                row.get(idx)
-                    .and_then(|count| count.trim().parse::<usize>().ok())
-                    .map(|count| count > 1)
-                    .unwrap_or(false)
-            } else {
-                false
-            };
-            if !is_different_hash {
-                continue;
-            }
-            if let Some(id) = row.get(0) {
-                let id = id.trim();
-                if !id.is_empty() && !id.eq_ignore_ascii_case("PackageIdentifier") {
-                    set.insert(id.to_ascii_lowercase());
-                }
+    for row in reader.records().flatten() {
+        let is_different_hash = if let Some(idx) = kind_idx {
+            row.get(idx)
+                .map(|kind| kind.trim().eq_ignore_ascii_case("different-hash"))
+                .unwrap_or(false)
+        } else if let Some(idx) = distinct_idx {
+            row.get(idx)
+                .and_then(|count| count.trim().parse::<usize>().ok())
+                .map(|count| count > 1)
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        if !is_different_hash {
+            continue;
+        }
+        if let Some(id) = row.get(0) {
+            let id = id.trim();
+            if !id.is_empty() && !id.eq_ignore_ascii_case("PackageIdentifier") {
+                set.insert(id.to_ascii_lowercase());
             }
         }
     }
@@ -699,11 +700,11 @@ pub fn unversioned_packages(entries: &[FullEntry]) -> Vec<(String, String, Vec<S
             ));
         }
     }
-    out.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+    out.sort_by_key(|a| a.0.to_ascii_lowercase());
     out
 }
 
-pub fn sort_versions(versions: &mut Vec<String>) {
+pub fn sort_versions(versions: &mut [String]) {
     versions.sort_by(|a, b| compare_versions(a, b).then_with(|| a.cmp(b)));
 }
 

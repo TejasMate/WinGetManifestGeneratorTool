@@ -159,7 +159,14 @@ pub fn parse_current_lines(text: &str) -> Vec<CurrentInstaller> {
 
 fn file_name(url: &str) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url);
-    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path);
+    let path = path.trim_end_matches('/');
+    // SourceForge links end in `/<file>/download`.
+    let path = if path.to_ascii_lowercase().ends_with("/download") && path.contains("sourceforge.net") {
+        &path[..path.len() - "/download".len()]
+    } else {
+        path
+    };
+    let name = path.rsplit('/').next().unwrap_or(path);
     name.replace("%20", " ")
         .replace("%2B", "+")
         .replace("%2b", "+")
@@ -247,6 +254,7 @@ fn match_one(
     assets: &[(String, Template)],
     versions: &[&str],
     used: &HashSet<usize>,
+    exact_only: bool,
 ) -> Option<usize> {
     let wanted = template(&current.url, versions)?;
     let free = |index: &usize| !used.contains(index);
@@ -261,7 +269,7 @@ fn match_one(
     if same.len() == 1 {
         return Some(same[0]);
     }
-    if same.len() > 1 {
+    if same.len() > 1 || exact_only {
         return None;
     }
 
@@ -316,6 +324,28 @@ pub fn match_assets(
     old_version: &str,
     new_version: &str,
 ) -> MatchResult {
+    match_assets_with(current, assets, old_version, new_version, false)
+}
+
+/// Like [`match_assets`], but only identical file-name templates count.
+/// For file lists that span a whole project (SourceForge), where another
+/// product's installer can share the extension and architecture.
+pub fn match_assets_exact(
+    current: &[CurrentInstaller],
+    assets: &[String],
+    old_version: &str,
+    new_version: &str,
+) -> MatchResult {
+    match_assets_with(current, assets, old_version, new_version, true)
+}
+
+fn match_assets_with(
+    current: &[CurrentInstaller],
+    assets: &[String],
+    old_version: &str,
+    new_version: &str,
+    exact_only: bool,
+) -> MatchResult {
     let versions = [old_version, new_version];
     let candidates: Vec<(String, Template)> = assets
         .iter()
@@ -330,7 +360,7 @@ pub fn match_assets(
             continue;
         }
         result.needed += 1;
-        match match_one(installer, &candidates, &versions, &used) {
+        match match_one(installer, &candidates, &versions, &used, exact_only) {
             Some(index) => {
                 used.insert(index);
                 result.urls.push(candidates[index].0.clone());
@@ -500,6 +530,32 @@ ManifestType: installer
             match_assets(&[setup], &assets, "1.0", "1.1").urls,
             strings(&["https://e.com/1.1/ToolSetup-1.1-x64.exe"])
         );
+    }
+
+    #[test]
+    fn sourceforge_download_links_keep_their_file_name() {
+        let current = vec![installer(
+            "https://sourceforge.net/projects/artha/files/artha/1.0.3/artha_1.0.3.0.exe/download",
+            Some("x86"),
+        )];
+        let assets = strings(&[
+            "https://sourceforge.net/projects/artha/files/artha/1.0.5/artha_1.0.5.0.exe/download",
+            "https://sourceforge.net/projects/artha/files/artha/1.0.5/artha-1.0.5.tar.bz2/download",
+        ]);
+        let result = match_assets(&current, &assets, "1.0.3.0", "1.0.5.0");
+        assert_eq!(
+            result.urls,
+            strings(&["https://sourceforge.net/projects/artha/files/artha/1.0.5/artha_1.0.5.0.exe/download"])
+        );
+    }
+
+    #[test]
+    fn exact_mode_does_not_pair_other_products() {
+        let current = vec![installer("https://sf.net/gnuwin32/grep-2.5.4-setup.exe", None)];
+        let assets = strings(&["https://sf.net/gnuwin32/make-4.2.1-setup.exe"]);
+        // Loose mode would pair them on extension alone; exact mode refuses.
+        assert!(match_assets(&current, &assets, "2.5.4", "4.2.1").complete());
+        assert!(!match_assets_exact(&current, &assets, "2.5.4", "4.2.1").complete());
     }
 
     #[test]

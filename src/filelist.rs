@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 
 const SUFFIX: &str = ".installer.yaml";
 
+/// (package identifier, version folder, path of the installer manifest).
+pub type FileRow = (String, String, PathBuf);
+
 fn parse_rel(rel: &str) -> Option<(String, String)> {
     let rel = rel.trim_start_matches("./");
     let name = rel.rsplit('/').next()?;
@@ -26,7 +29,7 @@ fn parse_rel(rel: &str) -> Option<(String, String)> {
 }
 
 /// Parse one `git ls-files -z` output into (package, version, path) rows.
-fn collect(text: &str, manifests_root: &Path) -> Vec<(String, String, PathBuf)> {
+fn collect(text: &str, manifests_root: &Path) -> Vec<FileRow> {
     let mut files = Vec::new();
     for rel in text.split('\0') {
         if rel.is_empty() || !rel.ends_with(SUFFIX) {
@@ -42,7 +45,7 @@ fn collect(text: &str, manifests_root: &Path) -> Vec<(String, String, PathBuf)> 
     files
 }
 
-fn run_ls_files(manifests_root: &Path, others: bool) -> Option<Vec<(String, String, PathBuf)>> {
+fn run_ls_files(manifests_root: &Path, others: bool) -> Option<Vec<FileRow>> {
     let mut command = std::process::Command::new("git");
     command.arg("-C").arg(manifests_root).args(["ls-files"]);
     if others {
@@ -60,11 +63,30 @@ fn run_ls_files(manifests_root: &Path, others: bool) -> Option<Vec<(String, Stri
     ))
 }
 
+static SKIP_UNTRACKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Skip the uncommitted-file scan (`--no-untracked`). It is also skipped
+/// when `CI=true`: a fresh clone has no uncommitted manifests, and the scan
+/// is the slowest part of listing (about 23s of 24s).
+pub fn set_skip_untracked(skip: bool) {
+    SKIP_UNTRACKED.store(skip, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn skip_untracked() -> bool {
+    SKIP_UNTRACKED.load(std::sync::atomic::Ordering::Relaxed)
+        || std::env::var("CI").map(|value| value == "true").unwrap_or(false)
+}
+
 /// Tracked files plus uncommitted new files, with the new-file count.
-fn git_files(manifests_root: &Path, label: &str) -> Option<(Vec<(String, String, PathBuf)>, usize)> {
+fn git_files(manifests_root: &Path, label: &str) -> Option<(Vec<FileRow>, usize)> {
     let mut files = run_ls_files(manifests_root, false)?;
-    eprintln!("{label}: checking for uncommitted new files...");
-    let untracked = run_ls_files(manifests_root, true).unwrap_or_default();
+    let untracked = if skip_untracked() {
+        eprintln!("{label}: skipping the uncommitted-file scan (--no-untracked or CI)");
+        Vec::new()
+    } else {
+        eprintln!("{label}: checking for uncommitted new files...");
+        run_ls_files(manifests_root, true).unwrap_or_default()
+    };
     let new_count = untracked.len();
     files.extend(untracked);
     files.sort();
@@ -75,7 +97,7 @@ fn git_files(manifests_root: &Path, label: &str) -> Option<(Vec<(String, String,
     Some((files, new_count))
 }
 
-fn walk_files(manifests_root: &Path) -> Vec<(String, String, PathBuf)> {
+fn walk_files(manifests_root: &Path) -> Vec<FileRow> {
     jwalk::WalkDir::new(manifests_root)
         .skip_hidden(false)
         .into_iter()
@@ -100,7 +122,7 @@ fn walk_files(manifests_root: &Path) -> Vec<(String, String, PathBuf)> {
 
 /// List installer manifests. Tries git first (fast), falls back to walk.
 /// Prints one timing line. `label` is "index" or "vanity".
-pub fn list_files(manifests_root: &Path, label: &str) -> Vec<(String, String, PathBuf)> {
+pub fn list_files(manifests_root: &Path, label: &str) -> Vec<FileRow> {
     let started = std::time::Instant::now();
     if let Some((mut files, new_count)) = git_files(manifests_root, label) {
         // Guard: if most sampled git paths are missing on disk, the list

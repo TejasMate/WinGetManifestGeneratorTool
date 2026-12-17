@@ -1,307 +1,86 @@
-# Contributing to WinGet Manifest Automation Tool
+# Contributing
 
-Thank you for your interest in contributing to the WinGet Manifest Automation Tool! This document provides guidelines and information for contributors.
+Thanks for helping. This file covers the Rust tool (`winget-tool`) at the
+top level of the repository. The Python code in `legacy/` is kept for
+reference only; please do not send changes for it.
 
-## Table of Contents
+## Setup
 
-- [Code of Conduct](#code-of-conduct)
-- [Getting Started](#getting-started)
-- [Development Setup](#development-setup)
-- [Making Changes](#making-changes)
-- [Testing](#testing)
-- [Code Style](#code-style)
-- [Submitting Changes](#submitting-changes)
-- [Release Process](#release-process)
+Requirements:
 
-## Code of Conduct
+- Rust, stable toolchain (`rustup`), with `clippy`
+- git
+- A clone of [winget-pkgs](https://github.com/microsoft/winget-pkgs) next to
+  this folder (`../winget-pkgs`), for anything that reads manifests
+- [komac](https://github.com/russellbanks/Komac), only to try `apply`
 
-This project follows the [Contributor Covenant Code of Conduct](https://www.contributor-covenant.org/version/2/1/code_of_conduct/). By participating, you are expected to uphold this code.
+```powershell
+cargo build
+cargo test
+```
 
-## Getting Started
+Optional settings go in `winget-tool.toml` (see `winget-tool.example.toml`);
+the file is ignored by git. The GitHub token is read from the environment
+variable named by `token_env` (default `GITHUB_TOKEN`) and never stored.
 
-### Prerequisites
+## Where things live
 
-- Python 3.8 or higher
-- Git
-- GitHub account
+| File | What it does |
+|---|---|
+| `src/main.rs` | Command-line interface and the `index`, `sweep`, `vanity` flows |
+| `src/index.rs`, `src/filelist.rs` | Find every package's newest installer manifest |
+| `src/manifest.rs` | Read installer manifests (YAML) |
+| `src/fetch.rs`, `src/extra_sources.rs` | Upstream tags: GitHub feed and git tags, other hosts |
+| `src/tagpick.rs`, `src/version.rs` | Choose a tag per package; WinGet version order and style |
+| `src/candidate.rs` | The shared checks every planned update must pass |
+| `src/assets.rs`, `src/filecheck.rs` | Match new release files to current installers; check them |
+| `src/komac.rs`, `src/applyrun.rs` | Build the plan; run komac with a run log |
+| `src/prcheck.rs` | Search winget-pkgs for existing pull requests |
+| `src/debugcsv.rs` | One-row-per-package debug CSV |
+| `src/state.rs`, `src/config.rs` | SQLite state; settings file |
 
-### Development Setup
+## Rules for changes
 
-1. **Fork and clone the repository**
-   ```bash
-   git clone https://github.com/YOUR_USERNAME/WinGetManifestGeneratorTool.git
-   cd WinGetManifestGeneratorTool
+These come from the project's own history: the 2025 Python rewrite grew to
+18,000 lines that never ran end to end, with a CI pointing at a folder that
+no longer existed.
+
+1. **Run it on real data before it lands.** Unit tests are not enough for
+   anything that reads manifests or talks to GitHub. Use the replays:
+   ```powershell
+   cargo test --release -- --ignored history_replay yaml_vs_lines --nocapture
    ```
+   and a small `sweep --repos ...` / `plan --urls` on a copy of your database.
+2. **CI must pass**: build, tests and `cargo clippy --all-targets -- -D warnings`
+   on Windows and Linux. Look at the run after you push.
+3. **One copy of each piece of logic.** Change it in place; do not keep
+   `_old` or `_new` copies.
+4. **Failures stay visible.** A check that cannot run skips the package with
+   a written reason. It never quietly means "no PR" or "up to date".
+5. **Nothing submits on its own.** Scheduled runs produce commands and
+   files; pull requests are opened by a person with `apply --yes`.
+6. **Results are files or artifacts, not commits.**
+7. **Docs describe what exists and works**, nothing planned or partial.
 
-2. **Set up development environment**
-   ```bash
-   make dev-setup
-   ```
-   
-   Or manually:
-   ```bash
-   pip install -e ".[dev]"
-   pip install -r requirements-dev.txt
-   pre-commit install
-   ```
+## Tests
 
-3. **Verify installation**
-   ```bash
-   make health-check
-   wmat --help
-   ```
+- Put unit tests next to the code (`#[cfg(test)] mod tests`).
+- Tests that need the network or the winget-pkgs clone are `#[ignore]`;
+  name them `live_*` or describe the replay.
+- A bug fix comes with a test that fails without it.
 
-### Project Structure
+## Commits and pull requests
 
-```
-WinGetManifestGeneratorTool/
-├── src/winget_automation/     # Main package
-│   ├── __init__.py
-│   ├── cli.py                 # Command-line interface
-│   ├── config/                # Configuration management
-│   ├── monitoring/            # Monitoring and observability
-│   ├── github/                # GitHub integration
-│   └── utils/                 # Utility functions
-├── tests/                     # Test suite
-│   ├── unit/                  # Unit tests
-│   ├── integration/           # Integration tests
-│   └── e2e/                   # End-to-end tests
-├── docs/                      # Documentation
-├── scripts/                   # Development scripts
-├── examples/                  # Usage examples
-└── config/                    # Configuration files
-```
+- Small, focused commits with a subject that says what changed, for example
+  `Skip uncommitted-file scan when the clone is fresh`.
+- The body explains why, and what was checked (tests, replay numbers).
+- Commits list human authors only; do not add tool-generated trailers.
+- Open pull requests against `main`. Describe the change, how you tested
+  it, and anything you could not test.
 
-## Making Changes
+## Reporting problems
 
-### Branch Naming
-
-Use descriptive branch names with prefixes:
-- `feature/` - New features
-- `bugfix/` - Bug fixes
-- `docs/` - Documentation updates
-- `refactor/` - Code refactoring
-- `test/` - Test improvements
-
-Example: `feature/add-package-filtering`
-
-### Commit Messages
-
-Follow the [Conventional Commits](https://www.conventionalcommits.org/) specification:
-
-```
-type(scope): description
-
-body (optional)
-
-footer (optional)
-```
-
-Types:
-- `feat`: New feature
-- `fix`: Bug fix
-- `docs`: Documentation changes
-- `style`: Code style changes
-- `refactor`: Code refactoring
-- `test`: Test changes
-- `chore`: Build process or auxiliary tool changes
-
-Examples:
-```
-feat(cli): add package filtering options
-fix(monitoring): resolve health check timeout issue
-docs(api): update configuration examples
-```
-
-## Testing
-
-### Running Tests
-
-```bash
-# Run all tests
-make test
-
-# Run specific test types
-make test-unit
-make test-integration
-make test-e2e
-
-# Run with coverage
-make test-all
-```
-
-### Writing Tests
-
-1. **Unit Tests** (`tests/unit/`)
-   - Test individual functions and classes
-   - Mock external dependencies
-   - Fast execution
-
-2. **Integration Tests** (`tests/integration/`)
-   - Test component interactions
-   - Use real external services when possible
-   - May require API tokens
-
-3. **End-to-End Tests** (`tests/e2e/`)
-   - Test complete workflows
-   - Use production-like environments
-   - Longer execution time
-
-### Test Guidelines
-
-- Write tests for all new features
-- Maintain or improve code coverage
-- Use descriptive test names
-- Include both positive and negative test cases
-- Mock external dependencies appropriately
-
-## Code Style
-
-### Formatting
-
-We use automated code formatting:
-
-```bash
-# Format code
-make format
-
-# Check formatting
-make lint
-```
-
-### Style Guide
-
-- Follow [PEP 8](https://pep8.org/) for Python code
-- Use [Black](https://black.readthedocs.io/) for code formatting
-- Use [isort](https://pyre-check.org/docs/isort/) for import sorting
-- Use [flake8](https://flake8.pycqa.org/) for linting
-
-### Type Hints
-
-- Use type hints for all public functions
-- Use [mypy](http://mypy-lang.org/) for type checking
-- Import types from `typing` module when needed
-
-### Documentation
-
-- Write docstrings for all public functions and classes
-- Use [Google style](https://google.github.io/styleguide/pyguide.html#38-comments-and-docstrings) docstrings
-- Include examples in docstrings when helpful
-
-Example:
-```python
-def process_package(package_name: str, options: Dict[str, Any]) -> ProcessResult:
-    """Process a WinGet package for updates.
-    
-    Args:
-        package_name: Name of the package to process
-        options: Processing options and configuration
-        
-    Returns:
-        ProcessResult containing status and details
-        
-    Raises:
-        PackageNotFoundError: If the package doesn't exist
-        ProcessingError: If processing fails
-        
-    Example:
-        >>> result = process_package("Microsoft.VSCode", {"check_updates": True})
-        >>> print(result.status)
-        "success"
-    """
-```
-
-## Submitting Changes
-
-### Pull Request Process
-
-1. **Create a pull request**
-   - Use a descriptive title
-   - Reference related issues
-   - Include a detailed description
-
-2. **PR Template**
-   ```markdown
-   ## Description
-   Brief description of changes
-   
-   ## Type of Change
-   - [ ] Bug fix
-   - [ ] New feature
-   - [ ] Breaking change
-   - [ ] Documentation update
-   
-   ## Testing
-   - [ ] Unit tests pass
-   - [ ] Integration tests pass
-   - [ ] Manual testing completed
-   
-   ## Checklist
-   - [ ] Code follows style guidelines
-   - [ ] Self-review completed
-   - [ ] Documentation updated
-   - [ ] Tests added/updated
-   ```
-
-3. **Review process**
-   - All checks must pass
-   - Code review required
-   - Address feedback promptly
-   - Maintain clean commit history
-
-### Quality Gates
-
-Before merging, ensure:
-- [ ] All tests pass
-- [ ] Code coverage maintained
-- [ ] Linting passes
-- [ ] Type checking passes
-- [ ] Documentation updated
-- [ ] No security vulnerabilities
-
-## Release Process
-
-### Versioning
-
-We follow [Semantic Versioning](https://semver.org/):
-- `MAJOR.MINOR.PATCH`
-- `MAJOR`: Breaking changes
-- `MINOR`: New features (backward compatible)
-- `PATCH`: Bug fixes (backward compatible)
-
-### Release Steps
-
-1. Update version in `pyproject.toml`
-2. Update `CHANGELOG.md`
-3. Create release PR
-4. Tag release after merge
-5. GitHub Actions handles PyPI deployment
-
-## Getting Help
-
-### Communication Channels
-
-- **GitHub Issues**: Bug reports and feature requests
-- **GitHub Discussions**: Questions and general discussion
-- **Email**: For security issues
-
-### Documentation
-
-- [User Guide](docs/user-guide/)
-- [API Documentation](docs/api/)
-- [Development Guide](docs/development/)
-
-### Common Issues
-
-1. **Import errors**: Ensure package is installed in development mode
-2. **Test failures**: Check if dependencies are up to date
-3. **Linting errors**: Run `make format` before committing
-
-## Recognition
-
-Contributors are recognized in:
-- `CONTRIBUTORS.md` file
-- Release notes
-- GitHub contributor statistics
-
-Thank you for contributing to the WinGet Manifest Automation Tool!
+Open an issue with the command you ran, the package identifier, what you
+expected and what happened. A row from `debug-csv` (`Stage` and `Reason`)
+usually shows where a package stopped. For security issues, see
+[SECURITY.md](SECURITY.md).

@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS plan_results (
     item          TEXT,
     reason        TEXT,
     checked_epoch REAL,
+    first_planned_epoch REAL,
     PRIMARY KEY (package_id, tag)
 );
 CREATE TABLE IF NOT EXISTS apply_runs (
@@ -150,6 +151,7 @@ impl State {
             let _ = connection.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()));
             connection.execute_batch(SCHEMA)?;
             let _ = connection.execute("ALTER TABLE package_index ADD COLUMN extra_source TEXT", []);
+            let _ = connection.execute("ALTER TABLE plan_results ADD COLUMN first_planned_epoch REAL", []);
             // Parsed entries in file_cache depend on the parser; drop them
             // once when it changes so every file is read again.
             let parser: Option<String> = connection
@@ -517,13 +519,31 @@ impl State {
             .ok()
     }
 
+    /// Save one plan result. The first time a package and tag is planned
+    /// is kept across later checks, so "new since the last run" can be told.
     pub fn save_plan_result(&self, package_id: &str, tag: &str, status: &str, item: &str, reason: &str) -> Result<()> {
+        let now = crate::now_epoch();
         self.connection.execute(
-            "INSERT OR REPLACE INTO plan_results (package_id, tag, status, item, reason, checked_epoch) \
-             VALUES (?, ?, ?, ?, ?, ?)",
-            params![package_id.to_ascii_lowercase(), tag, status, item, reason, crate::now_epoch()],
+            "INSERT INTO plan_results (package_id, tag, status, item, reason, checked_epoch, first_planned_epoch) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?3 = 'planned' THEN ?6 END) \
+             ON CONFLICT(package_id, tag) DO UPDATE SET status=excluded.status, item=excluded.item, \
+                reason=excluded.reason, checked_epoch=excluded.checked_epoch, \
+                first_planned_epoch=COALESCE(plan_results.first_planned_epoch, excluded.first_planned_epoch)",
+            params![package_id.to_ascii_lowercase(), tag, status, item, reason, now],
         )?;
         Ok(())
+    }
+
+    /// When this package and tag was first planned, if ever.
+    pub fn first_planned(&self, package_id: &str, tag: &str) -> Option<f64> {
+        self.connection
+            .query_row(
+                "SELECT first_planned_epoch FROM plan_results WHERE package_id = ? AND tag = ?",
+                params![package_id.to_ascii_lowercase(), tag],
+                |row| row.get::<_, Option<f64>>(0),
+            )
+            .ok()
+            .flatten()
     }
 
     pub fn start_apply_run(&self, plan: &str, dry_run: bool) -> Result<i64> {

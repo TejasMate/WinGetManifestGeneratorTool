@@ -59,6 +59,10 @@ pub struct PlanItem {
     /// incomplete record) means unchecked: `apply` refuses the item.
     #[serde(default)]
     pub checks: Option<crate::candidate::Checks>,
+    /// Release page for `--release-notes-url`. Set for hosts other than
+    /// GitHub only: for GitHub, komac finds the release notes itself.
+    #[serde(default)]
+    pub release_notes_url: Option<String>,
 }
 
 /// A candidate the plan left out, and why.
@@ -148,6 +152,8 @@ pub struct Release {
     pub prerelease: bool,
     pub draft: bool,
     pub published_at: Option<String>,
+    /// The release's web page (set for non-GitHub hosts).
+    pub page_url: Option<String>,
 }
 
 fn release_from(value: &serde_json::Value) -> Release {
@@ -180,6 +186,7 @@ fn release_from(value: &serde_json::Value) -> Release {
             .get("published_at")
             .and_then(|v| v.as_str())
             .map(str::to_string),
+        page_url: None,
     }
 }
 
@@ -212,12 +219,33 @@ pub fn fetch_release(repo: &str, tag: &str, token: Option<&str>, delay: Duration
 }
 
 /// Build the plan. Returns the items and the candidates left out.
+/// Last identifier segments that name a pre-release channel package.
+const CHANNELS: [&str; 9] = [
+    "unstable", "beta", "preview", "nightly", "dev", "insiders", "canary", "alpha", "next",
+];
+
+/// (base package id, tag) for every channel package among the candidates:
+/// `LilyPond.LilyPond.Unstable` gives (`lilypond.lilypond`, its tag).
+fn channel_targets(candidates: &[Candidate]) -> std::collections::HashSet<(String, String)> {
+    candidates
+        .iter()
+        .filter_map(|candidate| {
+            let lower = candidate.package_id.to_ascii_lowercase();
+            let (base, last) = lower.rsplit_once('.')?;
+            CHANNELS
+                .contains(&last)
+                .then(|| (base.to_string(), candidate.tag().to_string()))
+        })
+        .collect()
+}
+
 /// A failure that may pass on the next try: not saved, so it is retried.
 fn is_transient(reason: &str) -> bool {
-    reason.starts_with("release lookup failed")
-        || reason.starts_with("PR check failed")
+    reason.starts_with("PR check failed")
         || reason.contains("cannot reach")
         || reason.contains("rate limited")
+        || reason.contains("server error")
+        || reason.contains("timed out")
 }
 
 /// Build the plan. Returns the items and the candidates left out.
@@ -230,7 +258,8 @@ pub fn build_plan_with_options(
     token: Option<&str>,
     options: PlanOptions,
     cache: Option<&crate::state::State>,
-) -> (Vec<PlanItem>, Vec<Skipped>) {
+) -> (Vec<PlanItem>, Vec<Skipped>, Vec<PlanItem>) {
+    let run_started = crate::now_epoch();
     let mut items = Vec::new();
     let mut skipped = Vec::new();
     let limit = options.limit.unwrap_or(usize::MAX);
@@ -238,6 +267,9 @@ pub fn build_plan_with_options(
     let fresh_seconds = options.settings.recheck_hours * 3600.0;
     let total = candidates.len();
     let (mut checked, mut reused, mut deferred) = (0usize, 0usize, 0usize);
+    // A stable package whose .Unstable/.Beta/... sibling gets the same
+    // version is most likely being offered a pre-release.
+    let channels = channel_targets(candidates);
     for (index, candidate) in candidates.iter().enumerate() {
         if items.len() >= limit {
             break;
@@ -277,7 +309,16 @@ pub fn build_plan_with_options(
         if options.resolve_urls {
             checked += 1;
         }
-        match crate::candidate::check(candidate, token, &options) {
+        let channel_clash = channels.contains(&(candidate.package_id.to_ascii_lowercase(), tag.clone()));
+        let result = if channel_clash {
+            Err(format!(
+                "review: a pre-release channel package ({}.<channel>) gets the same version {tag}; it is likely not a stable release",
+                candidate.package_id
+            ))
+        } else {
+            crate::candidate::check(candidate, token, &options)
+        };
+        match result {
             Ok(item) => {
                 eprintln!(
                     "[{}/{total}] ok   {} {} ({} URL)",
@@ -305,7 +346,30 @@ pub fn build_plan_with_options(
         }
     }
     eprintln!("plan: {checked} checked now, {reused} reused from earlier runs, {deferred} deferred to the next run");
-    (items, skipped)
+    // New since the last run: planned for the first time during this run.
+    let new_items: Vec<PlanItem> = match cache {
+        Some(state) => items
+            .iter()
+            .filter(|item| {
+                state
+                    .first_planned(&item.package_id, &item.tag)
+                    .map(|first| first >= run_started)
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect(),
+        None => Vec::new(),
+    };
+    (items, skipped, new_items)
+}
+
+/// Commands that are new since the last run, in `komac_plan_new.txt`.
+pub fn write_new(items: &[PlanItem], out_dir: &Path) -> Result<std::path::PathBuf> {
+    std::fs::create_dir_all(out_dir)?;
+    let path = out_dir.join("komac_plan_new.txt");
+    let body: String = items.iter().map(|item| format!("{}\n", item.command)).collect();
+    std::fs::write(&path, body)?;
+    Ok(path)
 }
 
 pub fn write_skipped(skipped: &[Skipped], out_dir: &Path) -> Result<std::path::PathBuf> {
@@ -334,4 +398,41 @@ pub fn write_plan(
         .join("\n");
     std::fs::write(&text_path, format!("{body}\n"))?;
     Ok((json_path, text_path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn candidate(id: &str, tag: &str) -> Candidate {
+        Candidate {
+            package_id: id.to_string(),
+            repo: "gitlab".to_string(),
+            winget_version: "1.0".to_string(),
+            upstream_version: tag.to_string(),
+            upstream_tag: tag.to_string(),
+            vanity_url: false,
+        }
+    }
+
+    #[test]
+    fn only_passing_problems_are_retried() {
+        assert!(is_transient("release lookup failed: cannot reach https://x: timed out"));
+        assert!(is_transient("PR check failed (not submitting blind): search rate limited (403)"));
+        assert!(!is_transient("release lookup failed: no SourceForge files found for 1.2 in the project feed"));
+        assert!(!is_transient("release lookup failed: no GitLab release for v1 (not found (404): https://x)"));
+    }
+
+    #[test]
+    fn stable_package_sharing_a_channel_version_is_flagged() {
+        let list = vec![
+            candidate("LilyPond.LilyPond", "v2.27.6"),
+            candidate("LilyPond.LilyPond.Unstable", "v2.27.6"),
+            candidate("Foo.App", "v2.0"),
+            candidate("Foo.App.Beta", "v2.1-beta"),
+        ];
+        let targets = channel_targets(&list);
+        assert!(targets.contains(&("lilypond.lilypond".to_string(), "v2.27.6".to_string())));
+        assert!(!targets.contains(&("foo.app".to_string(), "v2.0".to_string())));
+    }
 }

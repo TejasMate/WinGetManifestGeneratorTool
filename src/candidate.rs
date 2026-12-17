@@ -101,13 +101,24 @@ pub struct PlanOptions {
     pub max_checks: Option<usize>,
     /// Ignore saved plan results and check everything again.
     pub force: bool,
+    /// Non-GitHub source per lower-case package id (`gitlab:<url>` etc.),
+    /// from the index.
+    pub extra_sources: HashMap<String, String>,
 }
 
-pub fn komac_command(package_id: &str, version: &str, urls: &[String]) -> String {
+pub fn komac_command(
+    package_id: &str,
+    version: &str,
+    urls: &[String],
+    release_notes_url: Option<&str>,
+) -> String {
     let mut command = format!("komac update {package_id} --version {version}");
     if !urls.is_empty() {
         // komac takes `--urls <URLS>...` as separate arguments, not a list.
         command.push_str(&format!(" --urls {}", urls.join(" ")));
+    }
+    if let Some(url) = release_notes_url {
+        command.push_str(&format!(" --release-notes-url {url}"));
     }
     command.push_str(" --submit");
     command
@@ -132,7 +143,7 @@ pub fn check(
         return Ok(crate::komac::PlanItem {
             package_id: candidate.package_id.clone(),
             repo: candidate.repo.clone(),
-            command: komac_command(&candidate.package_id, &version, &[]),
+            command: komac_command(&candidate.package_id, &version, &[], None),
             version,
             tag,
             urls: Vec::new(),
@@ -140,15 +151,11 @@ pub fn check(
             published_at: None,
             // Nothing beyond the tag was checked: apply refuses this item.
             checks: None,
+            release_notes_url: None,
         });
     }
 
-    if !candidate.repo.contains('/') {
-        return Err(format!(
-            "{} source: installer URLs are only resolved for GitHub releases",
-            candidate.repo
-        ));
-    }
+    let is_github = candidate.repo.contains('/');
     let Some((current_version, installers)) =
         options.current.get(&candidate.package_id.to_ascii_lowercase())
     else {
@@ -160,8 +167,17 @@ pub fn check(
 
     let delay = Duration::from_millis(options.settings.rest_delay_ms);
     std::thread::sleep(delay);
-    let release = crate::komac::fetch_release(&candidate.repo, &tag, token, delay)
-        .map_err(|error| format!("release lookup failed: {error}"))?;
+    let release = if is_github {
+        crate::komac::fetch_release(&candidate.repo, &tag, token, delay)
+    } else {
+        let source = options
+            .extra_sources
+            .get(&candidate.package_id.to_ascii_lowercase())
+            .ok_or_else(|| format!("{} source: package not in the index", candidate.repo))?;
+        let (kind, url) = source.split_once(':').unwrap_or(("", ""));
+        crate::releases::fetch(kind, url, &tag, &version)
+    }
+    .map_err(|error| format!("release lookup failed: {error}"))?;
     if release.draft {
         return Err("release is a draft".into());
     }
@@ -178,8 +194,13 @@ pub fn check(
         }
     }
 
-    let matched =
-        crate::assets::match_assets(installers, &release.assets, current_version, &version);
+    // SourceForge lists files for a whole project, where another product
+    // can share an extension and architecture: only exact name templates.
+    let matched = if candidate.repo == "sourceforge" {
+        crate::assets::match_assets_exact(installers, &release.assets, current_version, &version)
+    } else {
+        crate::assets::match_assets(installers, &release.assets, current_version, &version)
+    };
     if !matched.complete() {
         let windows_assets = release
             .assets
@@ -219,6 +240,8 @@ pub fn check(
     }
 
     let (matched_count, matched_needed) = (matched.urls.len(), matched.needed);
+    // GitHub: komac fills the release notes itself; other hosts need it given.
+    let release_notes_url = if is_github { None } else { release.page_url.clone() };
     let mut pr_checked_at = None;
     if options.settings.pr_check {
         std::thread::sleep(Duration::from_millis(options.settings.search_delay_ms));
@@ -238,7 +261,12 @@ pub fn check(
     Ok(crate::komac::PlanItem {
         package_id: candidate.package_id.clone(),
         repo: candidate.repo.clone(),
-        command: komac_command(&candidate.package_id, &version, &matched.urls),
+        command: komac_command(
+            &candidate.package_id,
+            &version,
+            &matched.urls,
+            release_notes_url.as_deref(),
+        ),
         version,
         tag,
         urls: matched.urls,
@@ -255,6 +283,7 @@ pub fn check(
             pr_checked_at,
             checked_at: crate::now_iso(),
         }),
+        release_notes_url,
     })
 }
 
