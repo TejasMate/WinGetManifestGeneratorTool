@@ -11,20 +11,7 @@
 
 use crate::version::{compare_versions, max_version};
 use std::collections::HashSet;
-use std::sync::OnceLock;
 use std::time::Duration;
-
-/// One shared HTTP agent for all extra-source probes. Reusing it keeps
-/// connections open and avoids rebuilding an agent per request.
-fn http_agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
-            .user_agent(USER_AGENT)
-            .timeout(Duration::from_secs(20))
-            .build()
-    })
-}
 
 const USER_AGENT: &str = "pkgscout/0.1 (+extra-sources fetcher)";
 
@@ -168,7 +155,7 @@ pub fn forge_repo(url: &str) -> Option<(String, String, String)> {
 pub fn forge_latest_release(host: &str, owner: &str, repo: &str) -> Option<String> {
     let url = format!("https://{host}/api/v1/repos/{owner}/{repo}/releases/latest");
     for attempt in 0..2u32 {
-        let request = http_agent().get(&url)
+        let request = crate::http::get(&url)
             .set("User-Agent", USER_AGENT)
             .set("Accept", "application/json")
             .timeout(Duration::from_secs(20));
@@ -182,7 +169,7 @@ pub fn forge_latest_release(host: &str, owner: &str, repo: &str) -> Option<Strin
                 }
                 return None;
             }
-            Err(ureq::Error::Status(404, _)) => return None,
+            Err(crate::http::Error::Status(404, _)) => return None,
             Err(_) => {
                 if attempt == 0 {
                     std::thread::sleep(Duration::from_millis(500));
@@ -274,7 +261,7 @@ pub fn bitbucket_latest_from_api(workspace: &str, slug: &str) -> Option<String> 
     for _page in 0..5 {
         let mut body: Option<String> = None;
         for attempt in 0..2u32 {
-            let request = http_agent().get(&url)
+            let request = crate::http::get(&url)
                 .set("User-Agent", USER_AGENT)
                 .set("Accept", "application/json")
                 .timeout(Duration::from_secs(20));
@@ -283,7 +270,7 @@ pub fn bitbucket_latest_from_api(workspace: &str, slug: &str) -> Option<String> 
                     body = response.into_string().ok();
                     break;
                 }
-                Err(ureq::Error::Status(404, _)) => return None,
+                Err(crate::http::Error::Status(404, _)) => return None,
                 Err(_) => {
                     if attempt == 0 {
                         std::thread::sleep(Duration::from_millis(500));
@@ -506,7 +493,7 @@ pub fn sourceforge_latest(url: &str) -> Option<String> {
     } else {
         format!("https://sourceforge.net/projects/{project}/files/{encoded}/")
     };
-    let request = http_agent().get(&page)
+    let request = crate::http::get(&page)
         .set("User-Agent", USER_AGENT)
         .timeout(Duration::from_secs(20));
     let response = request.call().ok()?;
@@ -565,7 +552,7 @@ pub fn parse_version_file(body: &str) -> Option<String> {
 
 fn fetch_version_file(url: &str) -> Option<String> {
     for attempt in 0..2u32 {
-        let request = http_agent().get(url)
+        let request = crate::http::get(url)
             .set("User-Agent", USER_AGENT)
             .timeout(Duration::from_secs(10));
         match request.call() {
@@ -574,7 +561,7 @@ fn fetch_version_file(url: &str) -> Option<String> {
                 return parse_version_file(&body);
             }
             // No such file: do not try again.
-            Err(ureq::Error::Status(404, _)) => return None,
+            Err(crate::http::Error::Status(404, _)) => return None,
             Err(_) => {
                 if attempt == 0 {
                     std::thread::sleep(Duration::from_millis(500));

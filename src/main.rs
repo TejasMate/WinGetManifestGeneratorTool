@@ -14,6 +14,7 @@ mod extra_sources;
 mod filecheck;
 mod fetch;
 mod filelist;
+mod http;
 mod index;
 mod komac;
 mod manifest;

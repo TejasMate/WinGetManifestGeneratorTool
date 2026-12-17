@@ -308,7 +308,7 @@ fn search_package_titles(
         "https://api.github.com/search/issues?q={}&per_page=100",
         percent_encode(&query)
     );
-    let mut request = ureq::get(&url)
+    let mut request = crate::http::get(&url)
         .set("User-Agent", USER_AGENT)
         .set("Accept", "application/vnd.github+json")
         .timeout(Duration::from_secs(30));
@@ -368,7 +368,7 @@ pub fn package_prs(target_repo: &str, package_id: &str, token: Option<&str>) -> 
     );
     let mut last_error = None;
     for attempt in 0..3u32 {
-        let mut request = ureq::get(&url)
+        let mut request = crate::http::get(&url)
             .set("User-Agent", USER_AGENT)
             .set("Accept", "application/vnd.github+json")
             .timeout(Duration::from_secs(30));
@@ -387,7 +387,7 @@ pub fn package_prs(target_repo: &str, package_id: &str, token: Option<&str>) -> 
                 hits.sort_by_key(|hit| std::cmp::Reverse(hit.number));
                 return Ok(hits);
             }
-            Err(ureq::Error::Status(code, response)) if code == 403 || code == 429 => {
+            Err(crate::http::Error::Status(code, response)) if code == 403 || code == 429 => {
                 let wait = crate::komac::rate_limit_wait(&response);
                 eprintln!("  search rate limited ({code}), sleeping {wait}s");
                 std::thread::sleep(Duration::from_secs(wait));
@@ -406,7 +406,7 @@ pub fn package_prs(target_repo: &str, package_id: &str, token: Option<&str>) -> 
 pub fn graphql(query: &str, variables: serde_json::Value, token: &str) -> anyhow::Result<serde_json::Value> {
     let mut last_error = None;
     for attempt in 0..3u32 {
-        let result = ureq::post("https://api.github.com/graphql")
+        let result = crate::http::post("https://api.github.com/graphql")
             .set("User-Agent", USER_AGENT)
             .set("Authorization", &format!("Bearer {token}"))
             .timeout(Duration::from_secs(60))
@@ -423,7 +423,7 @@ pub fn graphql(query: &str, variables: serde_json::Value, token: &str) -> anyhow
                 }
                 return Ok(value.get("data").cloned().unwrap_or_default());
             }
-            Err(ureq::Error::Status(code, response)) if code == 403 || code == 429 || code >= 500 => {
+            Err(crate::http::Error::Status(code, response)) if code == 403 || code == 429 || code >= 500 => {
                 let wait = crate::komac::rate_limit_wait(&response).min(120);
                 eprintln!("  GraphQL {code}, waiting {wait}s");
                 std::thread::sleep(Duration::from_secs(wait));
@@ -536,7 +536,8 @@ pub fn superseded<'a>(hits: &'a [PrHit], package_id: &str, new_version: &str, my
 
 /// Send one write request to the GitHub REST API.
 fn github_write(method: &str, url: &str, body: serde_json::Value, token: &str) -> anyhow::Result<()> {
-    ureq::request(method, url)
+    let request = if method == "PATCH" { crate::http::patch(url) } else { crate::http::post(url) };
+    request
         .set("User-Agent", USER_AGENT)
         .set("Accept", "application/vnd.github+json")
         .set("Authorization", &format!("Bearer {token}"))

@@ -32,46 +32,42 @@ pub enum Health {
     Unsure(String),
 }
 
-fn agent(timeout_seconds: u64) -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(10))
-        .timeout(Duration::from_secs(timeout_seconds))
-        .redirects(10)
-        .user_agent("pkgscout/0.1 (+installer URL check)")
-        .build()
-}
+const USER_AGENT: &str = "pkgscout/0.1 (+installer URL check)";
 
-fn from_error(error: ureq::Error) -> Health {
+fn from_error(error: crate::http::Error) -> Health {
     match error {
-        ureq::Error::Status(code @ (404 | 410), _) => Health::Dead(format!("HTTP {code}")),
-        ureq::Error::Status(code, _) => Health::Unsure(format!("HTTP {code}")),
-        ureq::Error::Transport(transport) => {
-            if transport.kind() == ureq::ErrorKind::Dns {
-                Health::Dead("domain does not resolve".into())
-            } else {
-                Health::Unsure(transport.to_string().chars().take(160).collect())
-            }
+        crate::http::Error::Status(code @ (404 | 410), _) => Health::Dead(format!("HTTP {code}")),
+        crate::http::Error::Status(code, _) => Health::Unsure(format!("HTTP {code}")),
+        crate::http::Error::Transport(ureq::Error::HostNotFound) => {
+            Health::Dead("domain does not resolve".into())
         }
+        crate::http::Error::Transport(error) => Health::Unsure(error.to_string().chars().take(160).collect()),
     }
 }
 
 /// HEAD first; when the server answers HEAD with an error, one GET for the
 /// first byte, because many servers refuse or mishandle HEAD. Nothing is
 /// downloaded. A server that did not answer at all is not asked twice.
-pub fn check_url(agent: &ureq::Agent, url: &str) -> Health {
-    let head = match agent.head(url).call() {
+/// Redirects are followed.
+pub fn check_url(url: &str, timeout_seconds: u64) -> Health {
+    let limit = Duration::from_secs(timeout_seconds);
+    let head = match crate::http::head(url).set("User-Agent", USER_AGENT).timeout(limit).call() {
         Ok(_) => return Health::Ok,
         Err(error) => from_error(error),
     };
     let answered = match &head {
-        Health::Dead(why) => why.starts_with("HTTP"),
-        Health::Unsure(why) => why.starts_with("HTTP"),
+        Health::Dead(why) | Health::Unsure(why) => why.starts_with("HTTP"),
         Health::Ok => true,
     };
     if !answered {
         return head;
     }
-    match agent.get(url).set("Range", "bytes=0-0").call() {
+    match crate::http::get(url)
+        .set("User-Agent", USER_AGENT)
+        .set("Range", "bytes=0-0")
+        .timeout(limit)
+        .call()
+    {
         Ok(_response) => Health::Ok,
         Err(error) => combine(head, from_error(error)),
     }
@@ -232,7 +228,6 @@ pub fn run_checks(state: &State, urls: &HashSet<String>, options: &RunOptions) -
     let next = AtomicUsize::new(0);
     let open: Mutex<HashMap<String, usize>> = Mutex::new(HashMap::new());
     let freed = Condvar::new();
-    let agent = agent(options.timeout_seconds);
     let started = std::time::Instant::now();
     let (sender, receiver) = mpsc::channel::<(String, Health)>();
     let (mut checked, mut failed) = (0usize, 0usize);
@@ -240,7 +235,7 @@ pub fn run_checks(state: &State, urls: &HashSet<String>, options: &RunOptions) -
     std::thread::scope(|scope| -> anyhow::Result<()> {
         for _ in 0..options.workers.max(1) {
             let sender = sender.clone();
-            let (queue, next, open, freed, agent) = (&queue, &next, &open, &freed, &agent);
+            let (queue, next, open, freed) = (&queue, &next, &open, &freed);
             scope.spawn(move || loop {
                 if started.elapsed().as_secs_f64() > options.minutes * 60.0 {
                     break;
@@ -255,7 +250,7 @@ pub fn run_checks(state: &State, urls: &HashSet<String>, options: &RunOptions) -
                     }
                     *counts.entry(host.clone()).or_default() += 1;
                 }
-                let health = check_url(agent, url);
+                let health = check_url(url, options.timeout_seconds);
                 {
                     let mut counts = open.lock().unwrap();
                     if let Some(count) = counts.get_mut(&host) {
