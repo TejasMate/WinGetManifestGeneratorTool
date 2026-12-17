@@ -2,6 +2,7 @@
 
 pub mod apply;
 pub mod checks;
+pub mod deadurls;
 pub mod plan;
 pub mod sweep;
 pub mod vanity;

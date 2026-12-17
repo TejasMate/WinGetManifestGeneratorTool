@@ -97,6 +97,18 @@ CREATE TABLE IF NOT EXISTS apply_results (
     updated_at TEXT,
     PRIMARY KEY (package_id, version)
 );
+CREATE TABLE IF NOT EXISTS url_health (
+    url             TEXT PRIMARY KEY,
+    checked_epoch   REAL,
+    last_ok_epoch   REAL,
+    fail_since      REAL,
+    last_fail_epoch REAL,
+    failed_checks   INTEGER,
+    failed_days     INTEGER,
+    last_fail_day   INTEGER,
+    definite        INTEGER,
+    last_error      TEXT
+);
 CREATE TABLE IF NOT EXISTS file_cache (
     path        TEXT PRIMARY KEY,
     size        INTEGER,
@@ -121,6 +133,23 @@ pub struct RepoState {
     /// All tags from the last successful fetch. Empty for rows saved before
     /// tag lists were kept; callers then fall back to `upstream`.
     pub versions: Vec<String>,
+}
+
+/// What the checks so far say about one installer URL (`dead-urls`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UrlHealth {
+    pub checked_epoch: f64,
+    pub last_ok_epoch: Option<f64>,
+    /// Start of the current run of failures; `None` after a success.
+    pub fail_since: Option<f64>,
+    pub last_fail_epoch: Option<f64>,
+    pub failed_checks: i64,
+    /// Different days (UTC) with a failure in the current run.
+    pub failed_days: i64,
+    pub last_fail_day: i64,
+    /// Every failure in the current run was proof (404, 410, no domain).
+    pub definite: bool,
+    pub last_error: String,
 }
 
 #[derive(Debug, Clone)]
@@ -745,6 +774,77 @@ impl State {
             params![repo.to_ascii_lowercase(), info.archived as i64, info.name_with_owner, info.stars as i64, crate::now_epoch()],
         )?;
         Ok(())
+    }
+
+    pub fn url_health_all(&self) -> HashMap<String, UrlHealth> {
+        let mut out = HashMap::new();
+        let Ok(mut statement) = self.connection.prepare(
+            "SELECT url, checked_epoch, last_ok_epoch, fail_since, last_fail_epoch, failed_checks, \
+             failed_days, last_fail_day, definite, COALESCE(last_error, '') FROM url_health",
+        ) else {
+            return out;
+        };
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                UrlHealth {
+                    checked_epoch: row.get::<_, Option<f64>>(1)?.unwrap_or(0.0),
+                    last_ok_epoch: row.get(2)?,
+                    fail_since: row.get(3)?,
+                    last_fail_epoch: row.get(4)?,
+                    failed_checks: row.get::<_, Option<i64>>(5)?.unwrap_or(0),
+                    failed_days: row.get::<_, Option<i64>>(6)?.unwrap_or(0),
+                    last_fail_day: row.get::<_, Option<i64>>(7)?.unwrap_or(0),
+                    definite: row.get::<_, Option<i64>>(8)?.unwrap_or(1) != 0,
+                    last_error: row.get(9)?,
+                },
+            ))
+        });
+        if let Ok(rows) = rows {
+            for (url, health) in rows.flatten() {
+                out.insert(url, health);
+            }
+        }
+        out
+    }
+
+    pub fn save_url_health(&self, rows: &[(String, UrlHealth)]) -> Result<()> {
+        let transaction = self.connection.unchecked_transaction()?;
+        {
+            let mut statement = transaction.prepare(
+                "INSERT OR REPLACE INTO url_health (url, checked_epoch, last_ok_epoch, fail_since, \
+                 last_fail_epoch, failed_checks, failed_days, last_fail_day, definite, last_error) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )?;
+            for (url, health) in rows {
+                statement.execute(params![
+                    url,
+                    health.checked_epoch,
+                    health.last_ok_epoch,
+                    health.fail_since,
+                    health.last_fail_epoch,
+                    health.failed_checks,
+                    health.failed_days,
+                    health.last_fail_day,
+                    i64::from(health.definite),
+                    health.last_error
+                ])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Drop URLs no manifest uses any more.
+    pub fn prune_url_health(&self, keep: &std::collections::HashSet<String>) -> Result<usize> {
+        let known: Vec<String> = self.url_health_all().into_keys().collect();
+        let gone: Vec<&String> = known.iter().filter(|url| !keep.contains(*url)).collect();
+        let transaction = self.connection.unchecked_transaction()?;
+        for url in &gone {
+            transaction.execute("DELETE FROM url_health WHERE url = ?", params![url])?;
+        }
+        transaction.commit()?;
+        Ok(gone.len())
     }
 
     pub fn start_apply_run(&self, plan: &str, dry_run: bool) -> Result<i64> {

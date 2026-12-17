@@ -14,7 +14,8 @@ update commands for you to review and submit.
 1. **Index**: reads the newest manifest of every package in a local winget-pkgs clone and finds its source (GitHub, GitLab, Gitea/Forgejo, SourceForge and more).
 2. **Sweep**: gets each repository's tags from public feeds (no API quota) and picks the right tag per package, learning each package's own tag pattern.
 3. **Plan**: checks every candidate: release files, version style, file reachability and size, installer type, open or recent PRs, and who usually maintains the package.
-4. **Apply**: runs komac for the planned updates, as a dry run unless you pass `--yes`, and records every result.
+4. **Apply**: runs komac for the planned updates, as a dry run unless you pass `--yes`, and records every result. An update that changes the installer type, architecture or scope is held for review; after a submission, your older open PRs for the package are closed.
+5. **Dead URLs**: checks installer URLs of all winget-pkgs manifests over time and lists versions whose files have been gone for a month, with `komac remove` commands.
 
 A GitHub Actions workflow runs the first three stages every 3 hours and
 publishes the checked commands. It never submits pull requests; you do that

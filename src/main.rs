@@ -8,6 +8,7 @@ mod applyrun;
 mod assets;
 mod candidate;
 mod config;
+mod deadurl;
 mod debugcsv;
 mod extra_sources;
 mod filecheck;
@@ -20,6 +21,7 @@ mod patterns;
 mod prcheck;
 mod releases;
 mod repoinfo;
+mod shape;
 mod state;
 mod tagpick;
 mod vanity;
@@ -246,6 +248,10 @@ enum Command {
     Vanity(commands::vanity::VanityArgs),
     /// Run komac for each checked plan item (dry run unless --yes)
     Apply(commands::apply::ApplyArgs),
+
+    /// Check installer URLs of all winget-pkgs manifests over time; list
+    /// versions whose files have failed for a month (never submits)
+    DeadUrls(commands::deadurls::DeadUrlArgs),
 
     /// Fetch every tag of every GitHub repository (git ls-remote, no API
     /// quota) for learning tag patterns. Oldest first, within a time budget,
@@ -836,6 +842,7 @@ fn main() -> Result<()> {
             commands::checks::cmd_removal_script(plan, output, root(repo_root))
         }
         Command::Apply(args) => commands::apply::run(args),
+        Command::DeadUrls(args) => commands::deadurls::run(args),
     }
 }
 
