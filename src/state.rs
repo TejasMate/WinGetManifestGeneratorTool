@@ -132,22 +132,86 @@ pub fn lock_path_for(path: &Path) -> PathBuf {
     PathBuf::from(text)
 }
 
+/// Is a process with this id running? Asks the system tools; when the
+/// answer cannot be had, says yes so a live run is never taken over.
+fn process_alive(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    #[cfg(windows)]
+    let output = std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .output();
+    #[cfg(not(windows))]
+    let output = std::process::Command::new("ps").args(["-p", &pid.to_string()]).output();
+    match output {
+        Ok(output) => {
+            let text = String::from_utf8_lossy(&output.stdout);
+            #[cfg(windows)]
+            return text.contains(&format!("\"{pid}\""));
+            #[cfg(not(windows))]
+            return output.status.success() && text.lines().count() > 1;
+        }
+        Err(_) => true,
+    }
+}
+
+/// A lock older than this is taken over even if its process id is in use
+/// again (ids are reused after a reboot).
+const STALE_LOCK_SECONDS: u64 = 24 * 3600;
+
+/// Take the lock file. A lock left by a run that crashed (its process is
+/// gone, or the lock is older than a day) is taken over with a notice.
+pub fn acquire_lock(lock_path: &Path) -> Result<()> {
+    use std::io::Write;
+    for _attempt in 0..2 {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(lock_path) {
+            Ok(mut file) => {
+                let _ = write!(file, "{}", std::process::id());
+                return Ok(());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let holder: Option<u32> = std::fs::read_to_string(lock_path)
+                    .ok()
+                    .and_then(|text| text.trim().parse().ok());
+                let age = std::fs::metadata(lock_path)
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .and_then(|time| time.elapsed().ok())
+                    .map(|elapsed| elapsed.as_secs())
+                    .unwrap_or(0);
+                let stale = match holder {
+                    Some(pid) => !process_alive(pid) || age > STALE_LOCK_SECONDS,
+                    // Old lock files hold no id: only their age tells.
+                    None => age > STALE_LOCK_SECONDS,
+                };
+                if !stale {
+                    anyhow::bail!(
+                        "database is locked by another run (process {}): {}. If no run is active, delete that file.",
+                        holder.map(|pid| pid.to_string()).unwrap_or_else(|| "unknown".into()),
+                        lock_path.display()
+                    );
+                }
+                eprintln!(
+                    "notice: taking over a stale lock {} (process {} is gone or the lock is over a day old)",
+                    lock_path.display(),
+                    holder.map(|pid| pid.to_string()).unwrap_or_else(|| "unknown".into())
+                );
+                std::fs::remove_file(lock_path)?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    anyhow::bail!("could not take the lock {}", lock_path.display())
+}
+
 impl State {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let lock_path = lock_path_for(path);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock_path) {
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                anyhow::bail!(
-                    "database is locked by another run: {} exists. If no run is active, delete that file.",
-                    lock_path.display()
-                );
-            }
-            Err(error) => return Err(error.into()),
-        }
+        acquire_lock(&lock_path)?;
         let opened = (|| -> Result<Self> {
             let connection = Connection::open(path)?;
             connection.busy_timeout(Duration::from_secs(30))?;
@@ -713,6 +777,25 @@ mod index_cleanup_tests {
         assert!(repo_state.contains_key("a/app") && !repo_state.contains_key("b/gone"));
         assert!(state.get_meta("extra:c.lab:gitlab:https://gitlab.com/c/lab/x.exe").unwrap().is_none());
         drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+
+    #[test]
+    fn stale_lock_is_taken_over_and_live_lock_is_kept() {
+        let dir = std::env::temp_dir().join(format!("wt-lock-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let lock = dir.join("x.db.lock");
+        // A process id that does not exist: taken over.
+        std::fs::write(&lock, "4294967290").unwrap();
+        acquire_lock(&lock).unwrap();
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), std::process::id().to_string());
+        // Held by this (live) process: refused.
+        assert!(acquire_lock(&lock).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

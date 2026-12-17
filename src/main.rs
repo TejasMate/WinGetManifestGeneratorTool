@@ -200,9 +200,11 @@ enum Command {
         /// --output wins over --out when both are given.
         #[arg(long)]
         output: Option<PathBuf>,
-        /// Duplicate URL CSV for the VanityUrl flag; scanned if missing
-        #[arg(long, default_value = "data/duplicate_urls.csv")]
-        vanity_csv: PathBuf,
+        /// Read the VanityUrl flag from this CSV instead of scanning. By
+        /// default the flag comes from the database (same winget-pkgs
+        /// commit) or a fresh scan (about 5s), never from an old file.
+        #[arg(long)]
+        vanity_csv: Option<PathBuf>,
         /// Do not compute the VanityUrl flag
         #[arg(long)]
         no_vanity: bool,
@@ -992,7 +994,7 @@ struct SweepArgs {
     repo_root: PathBuf,
     db: PathBuf,
     file_output: FileOutput,
-    vanity_csv: PathBuf,
+    vanity_csv: Option<PathBuf>,
     no_vanity: bool,
     vanity_only: bool,
     packages: Option<String>,
@@ -1148,16 +1150,29 @@ fn cmd_sweep(args: SweepArgs) -> Result<()> {
             );
             cache_reused = true;
             vanity_packages = stored.clone();
-        } else if vanity_csv.exists() {
-            match vanity::load_package_set(&vanity_csv) {
+        } else if let Some(path) = &vanity_csv {
+            // Asked for explicitly; it is not checked against the commit.
+            eprintln!(
+                "sweep: VanityUrl from {} as asked (not checked against the winget-pkgs commit)",
+                path.display()
+            );
+            match vanity::load_package_set(path) {
                 Ok(set) => vanity_packages = set,
                 Err(error) => {
                     eprintln!("warning: vanity URL read failed: {error}; VanityUrl=false")
                 }
             }
         } else {
-            match vanity::package_set_for_sweep(&repo_root.join("manifests"), &vanity_csv) {
-                Ok(set) => vanity_packages = set,
+            let started = std::time::Instant::now();
+            match vanity::scan_package_set(&repo_root.join("manifests")) {
+                Ok(set) => {
+                    eprintln!(
+                        "sweep: {} vanity-url packages from a fresh scan in {:.2}s",
+                        set.len(),
+                        started.elapsed().as_secs_f64()
+                    );
+                    vanity_packages = set;
+                }
                 Err(error) => {
                     eprintln!("warning: vanity URL scan failed: {error}; VanityUrl=false");
                 }

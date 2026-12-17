@@ -405,30 +405,6 @@ pub fn load_package_set(path: &Path) -> anyhow::Result<HashSet<String>> {
     Ok(parse_package_ids(&text))
 }
 
-/// Vanity set for sweep: use the CSV in `vanity_csv` if it exists, else scan.
-pub fn package_set_for_sweep(
-    manifests_root: &Path,
-    vanity_csv: &Path,
-) -> anyhow::Result<HashSet<String>> {
-    if vanity_csv.exists() {
-        let set = load_package_set(vanity_csv)?;
-        eprintln!(
-            "sweep: {} vanity-url packages from {}",
-            set.len(),
-            vanity_csv.display()
-        );
-        return Ok(set);
-    }
-    let started = std::time::Instant::now();
-    let set = scan_package_set(manifests_root)?;
-    eprintln!(
-        "sweep: {} vanity-url packages from scan in {:.2}s",
-        set.len(),
-        started.elapsed().as_secs_f64()
-    );
-    Ok(set)
-}
-
 /// Write scan rows as CSV. Called only when --output or legacy --out is given.
 pub fn write_scan_csv(rows: &[VanityRow], out: &Path) -> anyhow::Result<()> {
     write_via_temp(&out.to_path_buf(), |path| {
