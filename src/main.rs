@@ -346,6 +346,12 @@ enum Command {
         /// Run only the items whose last result was `failed`
         #[arg(long)]
         only_failed: bool,
+        /// Run komac for at most N items
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Write this run's results to a CSV (package, version, status, detail)
+        #[arg(long)]
+        report: Option<PathBuf>,
     },
 
     /// One CSV row per WinGet package with every stage's result (no network;
@@ -2090,7 +2096,7 @@ fn main() -> Result<()> {
         Command::RemovalScript { plan, output, repo_root } => {
             cmd_removal_script(plan, output, root(repo_root))
         }
-        Command::Apply { plan, yes, db, fresh, log, status, only_failed } => {
+        Command::Apply { plan, yes, db, fresh, log, status, only_failed, limit, report } => {
             let state = State::open(&db_path(db))?;
             if status {
                 return applyrun::refresh_status(&state, settings().token().as_deref());
@@ -2120,6 +2126,7 @@ fn main() -> Result<()> {
                     pause_seconds: config.apply.pause_seconds,
                     fresh,
                     only_failed,
+                    limit,
                     retries: config.apply.retries,
                     retry_wait_seconds: config.apply.retry_wait_seconds,
                     token: token.as_deref(),
@@ -2128,6 +2135,9 @@ fn main() -> Result<()> {
                     plan_label: &label,
                 },
             )?;
+            if let Some(path) = &report {
+                applyrun::write_report(&summary, path)?;
+            }
             println!(
                 "apply: {} submitted, {} dry-run, {} failed, {} skipped, {} already submitted (run log: apply --log)",
                 summary.submitted, summary.dry_run, summary.failed, summary.skipped, summary.already_done

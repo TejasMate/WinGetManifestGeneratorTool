@@ -26,6 +26,8 @@ pub struct ApplyOptions<'a> {
     pub fresh: bool,
     /// Run only items whose last result was `failed`.
     pub only_failed: bool,
+    /// Run komac for at most this many items.
+    pub limit: Option<usize>,
     /// Extra tries after a temporary failure, and the first wait.
     pub retries: u32,
     pub retry_wait_seconds: u64,
@@ -42,6 +44,8 @@ pub struct ApplySummary {
     pub failed: usize,
     pub skipped: usize,
     pub already_done: usize,
+    /// (package, version, status, detail) for every item handled this run.
+    pub results: Vec<(String, String, String, String)>,
 }
 
 fn pr_regex() -> &'static Regex {
@@ -158,8 +162,14 @@ pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Resul
     let mut summary = ApplySummary::default();
     let total = items.len();
     let mut ran_komac = false;
+    let mut komac_runs = 0usize;
+    let mut handled: Vec<usize> = Vec::new();
 
     for (index, item) in items.iter().enumerate() {
+        if options.limit.is_some_and(|limit| komac_runs >= limit) {
+            eprintln!("apply: limit of {} komac run(s) reached", komac_runs);
+            break;
+        }
         let label = format!("[{}/{total}] {} {}", index + 1, item.package_id, item.version);
         if options.only_failed
             && state
@@ -182,6 +192,7 @@ pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Resul
             }
         }
 
+        handled.push(index);
         // Shared candidate step, last pass: checks recorded by plan, plus a
         // fresh PR search.
         if options.settings.pr_check {
@@ -211,6 +222,7 @@ pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Resul
         );
         state.set_apply_result(run_id, &item.package_id, &item.version, "running", "", None)?;
         ran_komac = true;
+        komac_runs += 1;
         // Temporary failures (network, rate limit, server errors) are
         // tried again after a wait that doubles each time.
         let mut outcome = run_komac(item, options.dry_run);
@@ -270,7 +282,32 @@ pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Resul
         }
     }
     state.finish_apply_run(run_id)?;
+    for index in handled {
+        let item = &items[index];
+        let (status, detail) = state
+            .apply_result_detail(&item.package_id, &item.version)
+            .unwrap_or_default();
+        summary
+            .results
+            .push((item.package_id.clone(), item.version.clone(), status, detail));
+    }
     Ok(summary)
+}
+
+/// Write this run's results as CSV (package, version, status, detail).
+pub fn write_report(summary: &ApplySummary, path: &std::path::Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let mut writer = csv::Writer::from_path(path)?;
+    writer.write_record(["package_id", "version", "status", "detail"])?;
+    for (package_id, version, status, detail) in &summary.results {
+        writer.write_record([package_id, version, status, detail])?;
+    }
+    writer.flush()?;
+    Ok(())
 }
 
 /// State of one submitted PR, in plain words.
@@ -470,6 +507,7 @@ mod tests {
             pause_seconds: 0,
             fresh: false,
             only_failed: false,
+            limit: None,
             retries: 0,
             retry_wait_seconds: 0,
             token: None,

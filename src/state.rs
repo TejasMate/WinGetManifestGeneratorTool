@@ -634,6 +634,17 @@ impl State {
         Ok(())
     }
 
+    /// Saved status and detail of one package version, if any.
+    pub fn apply_result_detail(&self, package_id: &str, version: &str) -> Option<(String, String)> {
+        self.connection
+            .query_row(
+                "SELECT status, COALESCE(detail, '') FROM apply_results WHERE package_id = ? AND version = ?",
+                params![package_id.to_ascii_lowercase(), version],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .ok()
+    }
+
     /// Saved status and PR link of one package version, if any.
     pub fn apply_result(&self, package_id: &str, version: &str) -> Option<(String, Option<String>)> {
         self.connection

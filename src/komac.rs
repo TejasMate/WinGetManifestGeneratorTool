@@ -400,6 +400,8 @@ pub fn write_new(items: &[PlanItem], out_dir: &Path) -> Result<std::path::PathBu
     let path = out_dir.join("komac_plan_new.txt");
     let body: String = items.iter().map(|item| format!("{}\n", item.command)).collect();
     std::fs::write(&path, body)?;
+    // The same items as a plan file, for `apply --plan komac_plan_new.json`.
+    std::fs::write(out_dir.join("komac_plan_new.json"), serde_json::to_string_pretty(items)?)?;
     Ok(path)
 }
 

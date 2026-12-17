@@ -1,12 +1,16 @@
-# Every 3 hours: find packages behind upstream, check them, and publish the
-# komac commands. Nothing is submitted and nothing is committed: you review
-# the commands and run them from your own machine (as in the 2024 pipeline).
+# Every 3 hours: find packages behind upstream, check them, dry-run the new
+# ones with komac, and publish the komac commands. Nothing is submitted and
+# nothing is committed: you review the commands and run them from your own
+# machine (as in the 2024 pipeline).
 #
-# Output: the run page summary (commands) and the `komac-plan-<n>` artifact
-# (komac_plan.json/.txt, komac_skipped.csv, debug_all_packages.csv).
+# Output:
+# - the run page summary (new commands first, dry-run results)
+# - the `komac-plan-<n>` artifact (plans, skip reasons, debug CSV)
+# - one issue labelled `komac-commands`, updated every run; a comment that
+#   mentions the repository owner is added when there are new commands
 # Safest local run: download the artifact, then
-#   winget-tool apply --plan komac_plan.json        (dry run)
-#   winget-tool apply --plan komac_plan.json --yes  (re-checks PRs and files first)
+#   winget-tool apply --plan komac_plan_new.json        (dry run)
+#   winget-tool apply --plan komac_plan_new.json --yes  (re-checks PRs and files first)
 
 name: Komac commands
 
@@ -18,9 +22,14 @@ on:
       max_checks:
         description: "Candidates to check over the network this run"
         default: "500"
+      dry_run_limit:
+        description: "New commands to dry-run with komac this run"
+        default: "15"
 
 permissions:
   contents: read
+  # Only for the notification issue; nothing else is written.
+  issues: write
 
 concurrency:
   group: komac-plan
@@ -42,8 +51,8 @@ jobs:
       - name: Clone winget-pkgs
         run: git clone --depth=1 --quiet https://github.com/microsoft/winget-pkgs.git ../winget-pkgs
 
-      # State (tag lists, ETags, saved plan results) carries over between
-      # runs, so each run only checks what is new.
+      # State (tag lists, ETags, saved plan results, run log) carries over
+      # between runs, so each run only checks what is new.
       - name: Restore state
         uses: actions/cache/restore@v6
         with:
@@ -58,9 +67,52 @@ jobs:
         run: ./target/release/winget-tool sweep --output data/UpstreamNewer.csv
 
       - name: Plan (checks only, never submits)
+        id: plan
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./target/release/winget-tool plan --csv data/UpstreamNewer.csv --urls --max-checks ${{ inputs.max_checks || '500' }}
+          # Tells your own PRs from others' in each package's PR history.
+          WINGET_TOOL_MY_LOGIN: ${{ github.repository_owner }}
+        # Releases younger than 24 h wait, so publishers' own update bots
+        # can submit first; the PR check then sees their PR.
+        run: >-
+          ./target/release/winget-tool plan --csv data/UpstreamNewer.csv --urls
+          --max-checks ${{ inputs.max_checks || '500' }}
+          --min-release-age-hours 24
+
+      - name: Install komac (for the dry run)
+        id: komac
+        if: steps.plan.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(jq length data/komac_plan_new.json 2>/dev/null || echo 0)" = "0" ]; then
+            echo "No new commands: no dry run."
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          dir="$RUNNER_TEMP/komac"
+          mkdir -p "$dir" && cd "$dir"
+          gh release download --repo russellbanks/Komac \
+            --pattern '*-x86_64-unknown-linux-gnu.tar.gz' --pattern 'SHA256SUMS'
+          # Verify the download against the release's own checksums.
+          grep -- '-x86_64-unknown-linux-gnu.tar.gz' SHA256SUMS | sha256sum -c -
+          tar -xzf ./*-x86_64-unknown-linux-gnu.tar.gz
+          bin="$(find "$dir" -type f -name komac | head -1)"
+          chmod +x "$bin"
+          dirname "$bin" >> "$GITHUB_PATH"
+          "$bin" --version
+          echo "needed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Dry run new commands with komac (never submits)
+        if: steps.komac.outputs.needed == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # apply without --yes passes --dry-run to komac. It re-checks PRs
+        # and files first, and records each result in the run log.
+        run: >-
+          ./target/release/winget-tool apply --plan data/komac_plan_new.json
+          --limit ${{ inputs.dry_run_limit || '15' }}
+          --report data/komac_dryrun.csv
 
       - name: Debug CSV
         if: always()
@@ -80,7 +132,7 @@ jobs:
             echo "## Komac commands (not submitted)"
             echo
             echo "Review, then run from your machine. Safer: download the artifact and run"
-            echo "\`winget-tool apply --plan komac_plan.json\` (dry run), then add \`--yes\`;"
+            echo "\`winget-tool apply --plan komac_plan_new.json\` (dry run), then add \`--yes\`;"
             echo "it checks for new PRs and missing files again right before komac."
             echo
             if [ -s data/komac_plan_new.txt ]; then
@@ -90,6 +142,19 @@ jobs:
               echo '```'
             else
               echo "### Nothing new since the last run"
+            fi
+            if [ -s data/komac_dryrun.csv ]; then
+              echo
+              echo "### komac dry run"
+              echo '```'
+              tail -n +2 data/komac_dryrun.csv | awk -F, '{print $3}' | sort | uniq -c | sort -rn
+              echo '```'
+              if grep -q ',failed,' data/komac_dryrun.csv; then
+                echo "Failed in the dry run (do not submit these as they are):"
+                echo '```'
+                grep ',failed,' data/komac_dryrun.csv | cut -c1-300
+                echo '```'
+              fi
             fi
             if [ -s data/komac_plan.txt ]; then
               echo
@@ -109,6 +174,48 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Notify (issue)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          new=0
+          [ -s data/komac_plan_new.txt ] && new=$(grep -c . data/komac_plan_new.txt)
+          total=0
+          [ -s data/komac_plan.txt ] && total=$(grep -c . data/komac_plan.txt)
+          failed=0
+          [ -s data/komac_dryrun.csv ] && failed=$(grep -c ',failed,' data/komac_dryrun.csv || true)
+          gh label create komac-commands --color 0E8A16 \
+            --description "Updated by the Komac commands workflow" --force >/dev/null
+          number=$(gh issue list --label komac-commands --state open --limit 1 --json number --jq '.[0].number // empty')
+          body="Latest run: $RUN_URL
+
+          - new since the previous run: $new
+          - all current commands: $total
+          - failed in the komac dry run: $failed
+
+          Commands and files are on the run page and in its artifact.
+          Nothing is submitted automatically."
+          if [ -z "$number" ]; then
+            url=$(gh issue create --title "Komac commands" --label komac-commands --body "$body")
+            number="${url##*/}"
+            gh issue pin "$number" >/dev/null 2>&1 || echo "Could not pin the issue; pin it once by hand."
+          else
+            gh issue edit "$number" --body "$body" >/dev/null
+          fi
+          if [ "$new" -gt 0 ]; then
+            {
+              echo "@$OWNER $new new komac command(s), $failed failed in the dry run: $RUN_URL"
+              echo
+              echo '```'
+              head -c 60000 data/komac_plan_new.txt
+              echo '```'
+            } > comment.md
+            gh issue comment "$number" --body-file comment.md >/dev/null
+          fi
+
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v7
@@ -116,9 +223,11 @@ jobs:
           name: komac-plan-${{ github.run_number }}
           path: |
             data/komac_plan_new.txt
+            data/komac_plan_new.json
             data/komac_plan.txt
             data/komac_plan.json
             data/komac_skipped.csv
+            data/komac_dryrun.csv
             data/debug_all_packages.csv
             data/UpstreamNewer.csv
           if-no-files-found: warn
