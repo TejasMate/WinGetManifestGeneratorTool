@@ -1048,8 +1048,22 @@ fn cmd_sweep(args: SweepArgs) -> Result<()> {
     let now = now_epoch();
 
     let mut due: Vec<(String, Option<String>)> = Vec::new();
+    // Extra sources that had nothing are asked again weekly, not every run.
+    const EMPTY_SOURCE_RECHECK_SECONDS: f64 = 7.0 * 24.0 * 3600.0;
+    // Gone or empty repositories are checked again weekly, not every run.
+    const PERMANENT_RECHECK_SECONDS: f64 = 7.0 * 24.0 * 3600.0;
+    let mut known_gone = 0usize;
     for repo in grouped.keys() {
         let entry = cached.get(repo);
+        if let Some(value) = entry {
+            if fetch::is_permanent(&value.source)
+                && now - value.checked_epoch < PERMANENT_RECHECK_SECONDS
+                && !force
+            {
+                known_gone += 1;
+                continue;
+            }
+        }
         let fresh = entry
             .map(|value| (now - value.checked_epoch) < ttl_hours * 3600.0)
             .unwrap_or(false);
@@ -1075,9 +1089,9 @@ fn cmd_sweep(args: SweepArgs) -> Result<()> {
         due.iter().map(|(repo, _)| repo.as_str()).collect();
 
     eprintln!(
-        "sweep: {} repositories ({} skipped inside {:.1}h TTL)",
+        "sweep: {} repositories ({} skipped inside {:.1}h TTL, {known_gone} known gone or empty, rechecked weekly)",
         due.len(),
-        grouped.len() - due.len(),
+        grouped.len() - due.len() - known_gone,
         ttl_hours
     );
 
@@ -1235,8 +1249,17 @@ fn cmd_sweep(args: SweepArgs) -> Result<()> {
                 .ok()
                 .flatten()
                 .and_then(|value| value.parse().ok());
+            // A source that had nothing last time (most latest.yml probes)
+            // is asked again weekly; one that answered, every TTL.
+            let had_answer = state
+                .get_meta(&cache_key)
+                .ok()
+                .flatten()
+                .map(|value| !value.is_empty())
+                .unwrap_or(false);
+            let ttl = if had_answer { extra_ttl } else { EMPTY_SOURCE_RECHECK_SECONDS };
             let fresh = cached_at
-                .map(|time| now - time < extra_ttl)
+                .map(|time| now - time < ttl)
                 .unwrap_or(false)
                 && !force_extra
                 && !force;
@@ -1255,6 +1278,11 @@ fn cmd_sweep(args: SweepArgs) -> Result<()> {
         let due_indices: Vec<usize> = (0..count)
             .filter(|&index| !fresh_flags[index])
             .collect();
+        eprintln!(
+            "sweep: extra sources: {} to probe, {} from cache (sources with no answer are asked weekly)",
+            due_indices.len(),
+            count - due_indices.len()
+        );
         let mut probed: Vec<Option<String>> = vec![None; count];
         if !due_indices.is_empty() {
             let pool = rayon::ThreadPoolBuilder::new()
@@ -1266,10 +1294,9 @@ fn cmd_sweep(args: SweepArgs) -> Result<()> {
                     .par_iter()
                     .map(|&index| {
                         let package = extra_packages[index];
-                        let found = extra_sources::latest_for(
-                            &package.extra_source,
-                            &package.winget_version,
-                        );
+                        // Saved whether newer or not, so the next run knows
+                        // the source answers; the tag filter decides "newer".
+                        let found = extra_sources::found_for(&package.extra_source);
                         (index, found)
                     })
                     .collect()
@@ -1374,24 +1401,35 @@ fn cmd_sweep(args: SweepArgs) -> Result<()> {
     println!("    atom                    : {}", stats.atom);
     println!("    atom (304, unchanged)   : {}", stats.atom_cached);
     println!("    git ls-remote tags      : {}", stats.tags);
-    let mut failed_repos: Vec<String> = Vec::new();
+    // Lasting states (repository gone, no releases or tags) are reported
+    // apart from failures that may pass, such as network errors.
+    let mut failed_repos: Vec<(String, String)> = Vec::new();
+    let mut gone = 0usize;
+    let mut empty = 0usize;
     let mut failed_no_cache = 0usize;
     for outcome in &outcomes {
-        if outcome.error.is_some() {
-            failed_repos.push(outcome.repo.clone());
-            let has_old = cached
-                .get(&outcome.repo)
-                .and_then(|entry| entry.upstream.as_ref())
-                .is_some();
-            if !has_old {
-                failed_no_cache += 1;
+        let Some(error) = &outcome.error else { continue };
+        match outcome.source.as_str() {
+            "missing" => gone += 1,
+            "empty" => empty += 1,
+            _ => {
+                failed_repos.push((outcome.repo.clone(), error.clone()));
+                let has_old = cached
+                    .get(&outcome.repo)
+                    .and_then(|entry| entry.upstream.as_ref())
+                    .is_some();
+                if !has_old {
+                    failed_no_cache += 1;
+                }
             }
         }
     }
+    println!("  repository gone (deleted/renamed): {gone} (checked again weekly)");
+    println!("  no releases or tags       : {empty} (checked again weekly)");
     if !failed_repos.is_empty() {
         println!("  failed (kept old value if any) : {}", failed_repos.len());
-        for repo in failed_repos.iter().take(10) {
-            println!("    failed: {repo}");
+        for (repo, error) in failed_repos.iter().take(10) {
+            println!("    failed: {repo}: {error}");
         }
     }
     println!("    unresolved              : {}", stats.unresolved);
@@ -1447,6 +1485,8 @@ fn cmd_sweep(args: SweepArgs) -> Result<()> {
                 "vanity": rows.iter().filter(|r| r.vanity_url).count(),
                 "failed": stats.failed,
                 "failed_no_cache": failed_no_cache,
+                "gone": gone,
+                "empty": empty,
             }),
         );
     }
@@ -1454,8 +1494,11 @@ fn cmd_sweep(args: SweepArgs) -> Result<()> {
         // Rows were explained above; do not repeat all explain text here.
         let _ = row;
     }
-    if failed_no_cache > 0 {
-        anyhow::bail!("{failed_no_cache} repositories failed with no cached upstream value; old values kept where present");
+    // A few failures are normal (one slow host); many mean an outage, and
+    // then the run must fail visibly instead of planning from stale data.
+    let outage_limit = 20usize.max(due.len() / 20);
+    if failed_no_cache > outage_limit {
+        anyhow::bail!("{failed_no_cache} repositories failed with no cached upstream value (limit {outage_limit}): likely a network or GitHub outage");
     }
     Ok(())
 }

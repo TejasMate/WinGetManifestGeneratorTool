@@ -58,7 +58,9 @@ pub fn load_plan_results(plan_dir: &Path) -> HashMap<String, (String, String)> {
         for row in reader.records().flatten() {
             let package_id = row.get(0).unwrap_or_default().to_ascii_lowercase();
             let reason = row.get(3).unwrap_or_default().to_string();
-            results.insert(package_id, ("skipped".to_string(), reason));
+            // Not checked yet (per-run limit): not a skip.
+            let status = if reason.starts_with("deferred") { "deferred" } else { "skipped" };
+            results.insert(package_id, (status.to_string(), reason));
         }
     }
     results
@@ -219,6 +221,9 @@ pub fn write(
             if plan_status == "planned" {
                 stage = "planned";
                 reason = "ready for komac".to_string();
+            } else if plan_status == "deferred" {
+                stage = "deferred";
+                reason = "behind upstream; not checked yet (per-run limit), a later run checks it".to_string();
             } else {
                 stage = "plan-skipped";
                 reason = plan_detail.clone();

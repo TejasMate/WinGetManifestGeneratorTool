@@ -55,7 +55,7 @@ UpstreamLatestRaw, UpstreamTag, UpstreamVersion, Behind, TagFilter,
 VanityUrl, PlanStatus, PlanDetail, Stage, Reason`
 
 `Stage` is how far the package got (`index`, `fetch`, `up-to-date`,
-`filtered`, `review`, `behind`, `plan-skipped`, `planned`) and `Reason` says why it
+`filtered`, `review`, `behind`, `deferred`, `plan-skipped`, `planned`) and `Reason` says why it
 stopped there. It reads only the database from the last `sweep` and, if
 present, `data/komac_plan.json` / `data/komac_skipped.csv`.
 
@@ -69,7 +69,7 @@ your own machine after review.
 
 The state database travels between runs in the Actions cache. Saved plan
 results are reused for `recheck_hours` (default 24), so a run only checks new
-candidates; `--max-checks` (300 per run) spreads a large backlog over several
+candidates; `--max-checks` (500 per run, newest candidates first) spreads a large backlog over several
 runs. Locally, the same reuse applies to `plan --urls`; `--force` checks
 everything again. The run page shows the commands that are new since the
 last run first.

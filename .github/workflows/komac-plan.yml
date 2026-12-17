@@ -17,7 +17,7 @@ on:
     inputs:
       max_checks:
         description: "Candidates to check over the network this run"
-        default: "300"
+        default: "500"
 
 permissions:
   contents: read
@@ -45,21 +45,22 @@ jobs:
       # State (tag lists, ETags, saved plan results) carries over between
       # runs, so each run only checks what is new.
       - name: Restore state
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: data/upstream_state.db
           key: winget-state-${{ github.run_id }}
           restore-keys: winget-state-
 
       - name: Sweep (no API quota)
-        # A non-zero exit here only means some repositories could not be
-        # read; the CSV is still written, so later steps go on.
-        run: ./target/release/winget-tool sweep --output data/UpstreamNewer.csv || echo "::warning::sweep reported failed repositories"
+        # Deleted repos and repos without releases are not failures. The
+        # sweep fails only on many real errors (an outage); then planning
+        # is skipped, and the summary, debug CSV and state still run.
+        run: ./target/release/winget-tool sweep --output data/UpstreamNewer.csv
 
       - name: Plan (checks only, never submits)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./target/release/winget-tool plan --csv data/UpstreamNewer.csv --urls --max-checks ${{ inputs.max_checks || '300' }}
+        run: ./target/release/winget-tool plan --csv data/UpstreamNewer.csv --urls --max-checks ${{ inputs.max_checks || '500' }}
 
       - name: Debug CSV
         if: always()
@@ -67,7 +68,7 @@ jobs:
 
       - name: Save state
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: data/upstream_state.db
           key: winget-state-${{ github.run_id }}
@@ -110,7 +111,7 @@ jobs:
 
       - name: Upload results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: komac-plan-${{ github.run_number }}
           path: |

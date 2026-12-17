@@ -264,13 +264,38 @@ pub fn fetch_repo(
     }
 
     outcome.etag = new_etag;
-    outcome.error = Some(match (tag_error, status) {
+    let feed_missing = status == AtomStatus::Missing;
+    let error = match (tag_error, status) {
         (Some(error), _) => error,
         (None, AtomStatus::Missing) => "no releases or tags".to_string(),
         (None, AtomStatus::Failed(error)) => error,
         _ => "no releases or tags".to_string(),
-    });
+    };
+    // Known, lasting states are not failures: the repository is gone
+    // (deleted, renamed or private), or it has no releases and no tags.
+    outcome.source = permanent_state(&error, feed_missing)
+        .unwrap_or("none")
+        .to_string();
+    outcome.error = Some(error);
     outcome
+}
+
+/// `missing` for a repository that no longer exists, `empty` for one with
+/// no releases or tags; `None` for a failure that may pass (network etc.).
+pub fn permanent_state(error: &str, feed_missing: bool) -> Option<&'static str> {
+    let lower = error.to_ascii_lowercase();
+    if feed_missing && (lower.contains("not found") || lower.contains("unable to get password")) {
+        Some("missing")
+    } else if lower == "no releases or tags" || lower == "no tags" {
+        Some("empty")
+    } else {
+        None
+    }
+}
+
+/// True for the lasting states set by [`permanent_state`].
+pub fn is_permanent(source: &str) -> bool {
+    source == "missing" || source == "empty"
 }
 
 #[derive(Debug, Clone)]
@@ -383,4 +408,21 @@ where
         }
     }
     (all, stats)
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+
+    #[test]
+    fn lasting_states_are_not_failures() {
+        assert_eq!(permanent_state("fatal: repository 'https://github.com/a/b/' not found", true), Some("missing"));
+        // Windows git asks for a password for a missing repo instead.
+        assert_eq!(permanent_state("fatal: unable to get password from user", true), Some("missing"));
+        assert_eq!(permanent_state("no releases or tags", true), Some("empty"));
+        // The feed answered, so "not found" is not about the repository.
+        assert_eq!(permanent_state("fatal: repository 'x' not found", false), None);
+        assert_eq!(permanent_state("timed out", false), None);
+        assert_eq!(permanent_state("fatal: unable to access 'x': 403", true), None);
+    }
 }

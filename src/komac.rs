@@ -260,8 +260,8 @@ pub fn build_plan_with_options(
     cache: Option<&crate::state::State>,
 ) -> (Vec<PlanItem>, Vec<Skipped>, Vec<PlanItem>) {
     let run_started = crate::now_epoch();
-    let mut items = Vec::new();
-    let mut skipped = Vec::new();
+    let mut items: Vec<(usize, PlanItem)> = Vec::new();
+    let mut skipped: Vec<(usize, Skipped)> = Vec::new();
     let limit = options.limit.unwrap_or(usize::MAX);
     let max_checks = options.max_checks.unwrap_or(usize::MAX);
     let fresh_seconds = options.settings.recheck_hours * 3600.0;
@@ -270,7 +270,26 @@ pub fn build_plan_with_options(
     // A stable package whose .Unstable/.Beta/... sibling gets the same
     // version is most likely being offered a pre-release.
     let channels = channel_targets(candidates);
-    for (index, candidate) in candidates.iter().enumerate() {
+    // Check the most recently detected candidates first, so a fresh release
+    // is not stuck behind an old backlog when max_checks cuts a run short.
+    // Output keeps the input order.
+    let mut order: Vec<usize> = (0..candidates.len()).collect();
+    if let Some(state) = cache {
+        let detected = state.emission_times();
+        let key = |index: &usize| {
+            let candidate = &candidates[*index];
+            detected
+                .get(&(
+                    candidate.package_id.to_ascii_lowercase(),
+                    candidate.upstream_version.clone(),
+                ))
+                .cloned()
+                .unwrap_or_default()
+        };
+        order.sort_by_key(|index| std::cmp::Reverse(key(index)));
+    }
+    for index in order {
+        let candidate = &candidates[index];
         if items.len() >= limit {
             break;
         }
@@ -291,19 +310,19 @@ pub fn build_plan_with_options(
             if status == "planned" {
                 if let Ok(item) = serde_json::from_str::<PlanItem>(&item_json) {
                     reused += 1;
-                    items.push(item);
+                    items.push((index, item));
                     continue;
                 }
             } else {
                 reused += 1;
-                skipped.push(skip(reason));
+                skipped.push((index, skip(reason)));
                 continue;
             }
         }
 
         if options.resolve_urls && checked >= max_checks {
             deferred += 1;
-            skipped.push(skip("deferred: not checked yet (max-checks reached this run)".into()));
+            skipped.push((index, skip("deferred: not checked yet (max-checks reached this run)".into())));
             continue;
         }
         if options.resolve_urls {
@@ -332,7 +351,7 @@ pub fn build_plan_with_options(
                         let _ = state.save_plan_result(&candidate.package_id, &tag, "planned", &json, "");
                     }
                 }
-                items.push(item);
+                items.push((index, item));
             }
             Err(reason) => {
                 eprintln!("[{}/{total}] skip {} {tag}: {reason}", index + 1, candidate.package_id);
@@ -341,11 +360,15 @@ pub fn build_plan_with_options(
                         let _ = state.save_plan_result(&candidate.package_id, &tag, "skipped", "", &reason);
                     }
                 }
-                skipped.push(skip(reason));
+                skipped.push((index, skip(reason)));
             }
         }
     }
     eprintln!("plan: {checked} checked now, {reused} reused from earlier runs, {deferred} deferred to the next run");
+    items.sort_by_key(|(index, _)| *index);
+    skipped.sort_by_key(|(index, _)| *index);
+    let items: Vec<PlanItem> = items.into_iter().map(|(_, item)| item).collect();
+    let skipped: Vec<Skipped> = skipped.into_iter().map(|(_, row)| row).collect();
     // New since the last run: planned for the first time during this run.
     let new_items: Vec<PlanItem> = match cache {
         Some(state) => items

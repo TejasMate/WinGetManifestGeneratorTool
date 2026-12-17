@@ -536,9 +536,16 @@ pub fn source_for(text: &str) -> String {
 
 /// Latest version for one extra source value (`gitlab:<url>` etc.).
 /// A version that is not newer than `current` gives `None`.
+#[cfg(test)]
 pub fn latest_for(source: &str, current: &str) -> Option<String> {
+    found_for(source).filter(|version| crate::version::is_newer(version, current))
+}
+
+/// Whatever version the source reports, newer or not. `None` means the
+/// source had nothing (no version file, no tags, host unreachable).
+pub fn found_for(source: &str) -> Option<String> {
     let (kind, url) = source.split_once(':')?;
-    let found = match kind {
+    match kind {
         "gitlab" => gitlab_latest(url),
         "forge" => forge_latest(url),
         "bitbucket" => bitbucket_latest(url),
@@ -546,8 +553,7 @@ pub fn latest_for(source: &str, current: &str) -> Option<String> {
         "sourcehut" => sourcehut_latest(url),
         "latestyml" => latest_yml(url),
         _ => None,
-    };
-    found.filter(|version| crate::version::is_newer(version, current))
+    }
 }
 
 #[cfg(test)]

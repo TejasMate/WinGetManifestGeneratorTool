@@ -96,6 +96,9 @@ pub struct RepoState {
     pub upstream: Option<String>,
     pub etag: Option<String>,
     pub checked_epoch: f64,
+    /// Source of the last fetch: `atom`, `tags`, ..., or the lasting
+    /// states `missing` (repository gone) and `empty` (no releases/tags).
+    pub source: String,
     /// All tags from the last successful fetch. Empty for rows saved before
     /// tag lists were kept; callers then fall back to `upstream`.
     pub versions: Vec<String>,
@@ -328,7 +331,7 @@ impl State {
     pub fn repo_state(&self) -> Result<HashMap<String, RepoState>> {
         let mut statement = self
             .connection
-            .prepare("SELECT repo, upstream, etag, checked_epoch FROM repos")?;
+            .prepare("SELECT repo, upstream, etag, checked_epoch, COALESCE(source, '') FROM repos")?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -336,6 +339,7 @@ impl State {
                     upstream: row.get(1)?,
                     etag: row.get(2)?,
                     checked_epoch: row.get::<_, Option<f64>>(3)?.unwrap_or(0.0),
+                    source: row.get(4)?,
                     versions: Vec::new(),
                 },
             ))
@@ -387,6 +391,7 @@ impl State {
                 etag=COALESCE(excluded.etag, repos.etag), digest=COALESCE(excluded.digest, repos.digest), \
                 error=excluded.error, checked_at=excluded.checked_at, \
                 checked_epoch=CASE WHEN excluded.upstream IS NULL AND excluded.error IS NOT NULL \
+                    AND excluded.source NOT IN ('missing', 'empty') \
                     THEN repos.checked_epoch ELSE excluded.checked_epoch END",
             params![
                 outcome.repo,
@@ -616,6 +621,25 @@ impl State {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    /// When each (lower-case package id, upstream version) was first seen
+    /// behind upstream, as ISO text (sorts by time).
+    pub fn emission_times(&self) -> HashMap<(String, String), String> {
+        let mut map = HashMap::new();
+        if let Ok(mut statement) = self
+            .connection
+            .prepare("SELECT package_id, upstream_version, MIN(detected_at) FROM emissions GROUP BY package_id, upstream_version")
+        {
+            if let Ok(rows) = statement.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+            }) {
+                for (package_id, version, at) in rows.flatten() {
+                    map.insert((package_id.to_ascii_lowercase(), version), at);
+                }
+            }
+        }
+        map
     }
 
     pub fn record_emissions(&self, emissions: &[Emission]) -> Result<usize> {
