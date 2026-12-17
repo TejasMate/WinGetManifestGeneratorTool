@@ -55,7 +55,7 @@ UpstreamLatestRaw, UpstreamTag, UpstreamVersion, Behind, TagFilter,
 VanityUrl, PlanStatus, PlanDetail, Stage, Reason`
 
 `Stage` is how far the package got (`index`, `fetch`, `up-to-date`,
-`filtered`, `review`, `behind`, `deferred`, `plan-skipped`, `planned`) and `Reason` says why it
+`filtered`, `review`, `behind`, `deferred`, `plan-skipped`, `planned`, `skip-listed`) and `Reason` says why it
 stopped there. It reads only the database from the last `sweep` and, if
 present, `data/komac_plan.json` / `data/komac_skipped.csv`.
 
@@ -82,7 +82,7 @@ instead of 24 s on a full clone).
 
 Optional `winget-tool.toml` in the working folder (or `--config <file>`);
 command-line flags win. See [`winget-tool.example.toml`](winget-tool.example.toml)
-for every key: paths, the token variable name, the target repository, API
+for every key, including the `[[skip]]` list (packages never to update, each with a reason): paths, the token variable name, the target repository, API
 pacing, prerelease and PR-check switches, and the pause between submissions.
 
 The GitHub token is read from the environment variable named by `token_env`

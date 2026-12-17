@@ -190,6 +190,7 @@ pub fn write(
             };
             let explain = match verdict.as_str() {
                 "Prefix" => "newest tag belongs to another component (prefix)",
+                "Component" => "newest tag belongs to another component or variant (suffix)",
                 "Unstable" => "newest tag is a prerelease",
                 "MajorLine" => "newest tag is on another major line",
                 "Shape" => "newest tag uses another numbering scheme",
@@ -228,6 +229,10 @@ pub fn write(
                 stage = "plan-skipped";
                 reason = plan_detail.clone();
             }
+        }
+        if let Some(why) = crate::settings().skip_reason(&package.package_id) {
+            stage = "skip-listed";
+            reason = format!("skip list: {why}");
         }
         *stages.entry(stage.to_string()).or_default() += 1;
 

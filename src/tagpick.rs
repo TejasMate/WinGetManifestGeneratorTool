@@ -150,7 +150,12 @@ pub fn version_for_komac(tag: &str, current: &str) -> String {
     if body.is_empty() {
         return tag.to_string();
     }
-    let body = clean_body(body);
+    with_style_prefix(&clean_body(body), current)
+}
+
+/// Add a `v` when WinGet's current version has one.
+fn with_style_prefix(body: &str, current: &str) -> String {
+    let body = body.to_string();
     let current_has_v = current
         .chars()
         .next()
@@ -163,11 +168,66 @@ pub fn version_for_komac(tag: &str, current: &str) -> String {
     }
 }
 
+/// Words after a version that only describe the build, not a different
+/// product: `v3.0.48-release`, `v1.0.2-windows`. Dropped from the version.
+const NEUTRAL_SUFFIXES: [&str; 12] = [
+    "stable", "release", "final", "ga", "windows", "win", "win64", "win32", "x64", "x86", "amd64",
+    "msvc",
+];
+
+/// A trailing word after the version: `3.9.5-Wikivoyage` gives
+/// (`3.9.5`, `wikivoyage`). Only a separator followed by a word of two or
+/// more letters and digits counts, so `1.2.3a` and `0.14.0b8` are left alone.
+fn split_suffix(body: &str) -> (&str, Option<String>) {
+    let Some(at) = body.rfind(['-', '_', '+', ' ']) else {
+        return (body, None);
+    };
+    let (core, word) = (&body[..at], &body[at + 1..]);
+    let is_word = word.len() >= 2
+        && word.starts_with(|c: char| c.is_ascii_alphabetic())
+        && word.chars().all(|c| c.is_ascii_alphanumeric());
+    if is_word && core.ends_with(|c: char| c.is_ascii_digit()) {
+        (core, Some(word.to_ascii_lowercase()))
+    } else {
+        (body, None)
+    }
+}
+
+/// What a suffix word means for this package.
+#[derive(Debug, PartialEq, Eq)]
+enum Suffix {
+    /// WinGet's own versions carry the same word: keep it.
+    Keep,
+    /// Describes the build, or names this package (`-cli` for `Foo.FooCli`): drop it.
+    Drop,
+    /// Names another component or variant (`-cli` for `Foo.App`).
+    Other,
+}
+
+fn suffix_rule(word: &str, package_id: &str, current: &str) -> Suffix {
+    let current_word = split_suffix(split_prefix(current).1).1;
+    if current_word.as_deref() == Some(word) {
+        return Suffix::Keep;
+    }
+    let id: String = package_id
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    if NEUTRAL_SUFFIXES.contains(&word) || id.contains(word) {
+        Suffix::Drop
+    } else {
+        Suffix::Other
+    }
+}
+
 /// Why a tag was rejected; used in reports and tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reject {
     NoDigits,
     Prefix,
+    /// A trailing word names another component (`v0.1-cli` for the app).
+    Component,
     Unstable,
     MajorLine,
     Shape,
@@ -190,7 +250,14 @@ pub fn judge(tag: &str, package_id: &str, current: &str, siblings_differ: bool) 
     if is_unstable(body) && !is_unstable(current) {
         return Err(Reject::Unstable);
     }
-    let version = version_for_komac(tag, current);
+    let version = match split_suffix(body) {
+        (core, Some(word)) => match suffix_rule(&word, package_id, current) {
+            Suffix::Keep => version_for_komac(tag, current),
+            Suffix::Drop => with_style_prefix(&clean_body(core), current),
+            Suffix::Other => return Err(Reject::Component),
+        },
+        (_, None) => version_for_komac(tag, current),
+    };
     let (_current_prefix, current_body) = split_prefix(current);
     let tag_major = major(body);
     let current_major = major(current_body);
@@ -223,23 +290,33 @@ pub fn judge(tag: &str, package_id: &str, current: &str, siblings_differ: bool) 
 /// sit on a different major version; then each package stays on its own
 /// major line, as it does when the identifier names the major.
 pub fn pick(tags: &[String], package_id: &str, current: &str, siblings_differ: bool) -> Option<Pick> {
+    // The newest tag overall, and the newest whose version fits WinGet's
+    // style for this package. The fitting one wins: a newer tag in another
+    // style would only go to review while a usable update exists.
     let mut best: Option<Pick> = None;
+    let mut best_fitting: Option<Pick> = None;
+    let newer = |candidate: &str, existing: &Option<Pick>| match existing {
+        Some(existing) => compare_versions(candidate, &existing.version) == Ordering::Greater,
+        None => true,
+    };
     for tag in tags {
         let Ok(version) = judge(tag, package_id, current, siblings_differ) else {
             continue;
         };
-        let better = match &best {
-            Some(existing) => compare_versions(&version, &existing.version) == Ordering::Greater,
-            None => true,
-        };
-        if better {
+        if fit_style(&version, current).is_ok() && newer(&version, &best_fitting) {
+            best_fitting = Some(Pick {
+                tag: tag.clone(),
+                version: version.clone(),
+            });
+        }
+        if newer(&version, &best) {
             best = Some(Pick {
                 tag: tag.clone(),
                 version,
             });
         }
     }
-    best
+    best_fitting.or(best)
 }
 
 /// Leading major of a WinGet version, for comparing sibling packages.
@@ -369,6 +446,35 @@ mod tests {
         assert_eq!(judge("8.2.12", "ApacheFriends.Xampp.8.1", "8.1.25-0", false), Err(Reject::MajorLine));
         assert_eq!(judge("8.1.26", "ApacheFriends.Xampp.8.1", "8.1.25", false), Ok("8.1.26".to_string()));
         assert_eq!(judge("v3.13.0", "Python.Python.3.12", "3.12.7", false), Err(Reject::MajorLine));
+    }
+
+    #[test]
+    fn suffix_words_follow_the_package() {
+        let tags = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        // A component suffix belongs to another package: the app keeps v0.1.
+        let app = pick(&tags(&["v0.2-cli", "v0.1"]), "Foo.App", "0.0.9", false).unwrap();
+        assert_eq!((app.tag.as_str(), app.version.as_str()), ("v0.1", "0.1"));
+        // The CLI package takes its own suffix, without the word.
+        let cli = pick(&tags(&["v0.2-cli", "v0.1"]), "Foo.AppCli", "0.1", false).unwrap();
+        assert_eq!((cli.tag.as_str(), cli.version.as_str()), ("v0.2-cli", "0.2"));
+        // Build words are dropped.
+        assert_eq!(judge("v3.0.48-release", "Blueprint.Ricochet", "3.0.41", false), Ok("3.0.48".to_string()));
+        assert_eq!(judge("v1.0.3-windows", "Burke.ResizeMe", "1.0.2", false), Ok("1.0.3".to_string()));
+        // Variants are another component.
+        assert_eq!(judge("v3.9.5-Wikivoyage", "Kiwix.KiwixJS", "3.9.3", false), Err(Reject::Component));
+        // WinGet keeps the word itself: so do we.
+        assert_eq!(judge("1.6-stable", "Euva.EUVA", "1.5-stable", false), Ok("1.6-stable".to_string()));
+        // Letters glued to the version are not suffix words.
+        assert_eq!(judge("1.2.4a", "A.B", "1.2.3a", false), Ok("1.2.4a".to_string()));
+    }
+
+    #[test]
+    fn prefers_the_newest_tag_in_the_package_style() {
+        let tags = vec!["v2.0-hotfix".to_string(), "v1.9".to_string()];
+        // `2.0-hotfix` names no component of `A.B`, so it is rejected.
+        assert_eq!(pick(&tags, "A.B", "1.8", false).unwrap().version, "1.9");
+        let tags = vec!["25.0.6+6".to_string(), "25.0.6.7".to_string()];
+        assert_eq!(pick(&tags, "SAP.SapMachine.25.JDK", "25.0.5.256", false).unwrap().version, "25.0.6.7");
     }
 
     #[test]

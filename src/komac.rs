@@ -301,6 +301,14 @@ pub fn build_plan_with_options(
             reason,
         };
 
+        // The skip list wins over everything, saved results included, so a
+        // new entry takes effect on the next run. Not saved: removing the
+        // entry brings the package back at once.
+        if let Some(reason) = crate::settings().skip_reason(&candidate.package_id) {
+            skipped.push((index, skip(format!("skip list: {reason}"))));
+            continue;
+        }
+
         // Saved result from an earlier run.
         let saved = cache
             .filter(|_| options.resolve_urls && !options.force)

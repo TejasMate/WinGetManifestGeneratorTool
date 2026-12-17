@@ -1176,6 +1176,7 @@ fn cmd_sweep(args: SweepArgs) -> Result<()> {
 
     let mut rows: Vec<crate::fetch::SweepRow> = Vec::new();
     let mut rejected_by_filter = 0usize;
+    let mut skip_listed = 0usize;
     for (repo, packages) in &grouped {
         let Some(tags) = repo_tags.get(repo).filter(|tags| !tags.is_empty()) else {
             continue;
@@ -1201,6 +1202,10 @@ fn cmd_sweep(args: SweepArgs) -> Result<()> {
                 }
                 continue;
             };
+            if settings().skip_reason(&package.package_id).is_some() {
+                skip_listed += 1;
+                continue;
+            }
             rows.push(crate::fetch::SweepRow {
                 package_id: package.package_id.clone(),
                 repo: repo.clone(),
@@ -1325,7 +1330,9 @@ fn cmd_sweep(args: SweepArgs) -> Result<()> {
                     &package.winget_version,
                     false,
                 );
-                if let Ok(clean) = judged {
+                if settings().skip_reason(&package.package_id).is_some() {
+                    skip_listed += 1;
+                } else if let Ok(clean) = judged {
                     let (repo, _url) =
                         package.extra_source.split_once(':').unwrap_or(("", ""));
                     extra_rows.push(crate::fetch::SweepRow {
@@ -1438,6 +1445,7 @@ fn cmd_sweep(args: SweepArgs) -> Result<()> {
         rows.len()
     );
     println!("  skipped by tag filter     : {rejected_by_filter} (prerelease, other component, other major line, other numbering)");
+    println!("  on the skip list          : {skip_listed}");
     for row in rows.iter().take(3) {
         println!(
             "    {}: {} -> {} [{}] ({})",

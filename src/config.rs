@@ -19,6 +19,10 @@
 //! max_size_change = 4.0        # allowed size factor either way
 //! recheck_hours = 24.0         # reuse a saved result for the same package and tag
 //!
+//! [[skip]]                     # packages never to update; `*` matches anything
+//! id = "Example.Package.*"
+//! reason = "publisher submits updates itself"
+//!
 //! [apply]
 //! pause_seconds = 0            # wait between komac submissions
 //! retries = 2                  # extra tries after a temporary komac failure
@@ -40,6 +44,49 @@ pub struct Config {
     pub target_repo: String,
     pub plan: PlanConfig,
     pub apply: ApplyConfig,
+    /// Packages never to update, each with the reason.
+    pub skip: Vec<SkipRule>,
+}
+
+/// One skip-list entry. `id` is a package identifier; `*` matches any
+/// characters (`BtbN.FFmpeg.*`). Case does not matter.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkipRule {
+    pub id: String,
+    pub reason: String,
+}
+
+/// Case-insensitive match where `*` stands for any run of characters.
+pub fn glob_matches(pattern: &str, text: &str) -> bool {
+    let pattern = pattern.to_ascii_lowercase();
+    let text = text.to_ascii_lowercase();
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == text;
+    }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !text.starts_with(first) || !text.ends_with(last) || text.len() < first.len() + last.len() {
+        return false;
+    }
+    let mut rest = &text[first.len()..text.len() - last.len()];
+    for part in &parts[1..parts.len() - 1] {
+        match rest.find(part) {
+            Some(at) => rest = &rest[at + part.len()..],
+            None => return false,
+        }
+    }
+    true
+}
+
+impl Config {
+    /// The reason a package is on the skip list, if it is.
+    pub fn skip_reason(&self, package_id: &str) -> Option<&str> {
+        self.skip
+            .iter()
+            .find(|rule| glob_matches(&rule.id, package_id))
+            .map(|rule| rule.reason.as_str())
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -80,6 +127,7 @@ impl Default for Config {
             target_repo: "microsoft/winget-pkgs".to_string(),
             plan: PlanConfig::default(),
             apply: ApplyConfig::default(),
+            skip: Vec::new(),
         }
     }
 }
@@ -164,6 +212,20 @@ mod tests {
         assert_eq!(config.plan.search_delay_ms, 2500);
         assert_eq!(config.apply.pause_seconds, 30);
         assert_eq!(config.db, PathBuf::from("data/upstream_state.db"));
+    }
+
+    #[test]
+    fn skip_list_matches_patterns() {
+        let config = Config::parse(
+            "[[skip]]\nid = \"BtbN.FFmpeg.*\"\nreason = \"hand-maintained\"\n\n[[skip]]\nid = \"Foo.Bar\"\nreason = \"publisher bot\"\n",
+        )
+        .unwrap();
+        assert_eq!(config.skip_reason("btbn.ffmpeg.GPL.7.1"), Some("hand-maintained"));
+        assert_eq!(config.skip_reason("Foo.Bar"), Some("publisher bot"));
+        assert_eq!(config.skip_reason("Foo.BarBaz"), None);
+        assert!(glob_matches("*.Beta", "Mozilla.Firefox.Beta"));
+        assert!(glob_matches("Microsoft.*.Preview", "Microsoft.Edge.Preview"));
+        assert!(!glob_matches("Microsoft.*.Preview", "Microsoft.Edge"));
     }
 
     #[test]

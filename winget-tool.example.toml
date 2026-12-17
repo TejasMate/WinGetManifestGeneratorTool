@@ -16,6 +16,13 @@ file_check = true                    # HEAD each new installer, compare size wit
 max_size_change = 4.0                # allowed size factor either way (quarter to 4x)
 recheck_hours = 24.0                 # reuse a saved plan result for the same package and tag
 
+# Packages never to update. Each needs a reason; `*` matches any characters.
+# Use for packages whose publisher updates WinGet itself, packages you keep
+# by hand, or a lasting false positive. Shown as `skip-listed` in debug-csv.
+# [[skip]]
+# id = "Example.Package.*"
+# reason = "publisher submits updates with its own bot"
+
 [apply]
 pause_seconds = 0                    # wait between komac submissions
 retries = 2                          # extra tries after a temporary komac failure (network, rate limit)
