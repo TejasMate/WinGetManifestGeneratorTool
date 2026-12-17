@@ -61,8 +61,9 @@ pub fn run(args: ApplyArgs) -> Result<()> {
         }
         let config = settings();
         let token = config.token();
+        let my_login = config.my_login();
         if !yes {
-            eprintln!("apply: dry run (komac --dry-run); pass --yes to submit");
+            eprintln!("apply: dry run (komac writes the manifests, nothing is submitted); pass --yes to submit");
         }
         let label = plan.display().to_string();
         let summary = applyrun::apply(
@@ -80,14 +81,17 @@ pub fn run(args: ApplyArgs) -> Result<()> {
                 settings: &config.plan,
                 target_repo: &config.target_repo,
                 plan_label: &label,
+                repo_root: &config.repo_root,
+                close_superseded: config.apply.close_superseded,
+                my_login: my_login.as_deref(),
             },
         )?;
         if let Some(path) = &report {
             applyrun::write_report(&summary, path)?;
         }
         println!(
-            "apply: {} submitted, {} dry-run, {} failed, {} skipped, {} already submitted (run log: apply --log)",
-            summary.submitted, summary.dry_run, summary.failed, summary.skipped, summary.already_done
+            "apply: {} submitted, {} dry-run, {} held for review, {} failed, {} skipped, {} already submitted (run log: apply --log)",
+            summary.submitted, summary.dry_run, summary.review, summary.failed, summary.skipped, summary.already_done
         );
         Ok(())
 }

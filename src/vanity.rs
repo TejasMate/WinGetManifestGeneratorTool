@@ -603,7 +603,7 @@ pub fn live_sha256(url: &str) -> anyhow::Result<String> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(format!("{:X}", hasher.finalize()))
+    Ok(hasher.finalize().iter().map(|byte| format!("{byte:02X}")).collect())
 }
 
 /// What the live file says about removing one old version.

@@ -29,6 +29,7 @@ enum Method {
     Get,
     Head,
     Post,
+    Patch,
 }
 
 /// A request being built.
@@ -50,6 +51,10 @@ pub fn head(url: &str) -> Request {
 
 pub fn post(url: &str) -> Request {
     Request::new(Method::Post, url)
+}
+
+pub fn patch(url: &str) -> Request {
+    Request::new(Method::Patch, url)
 }
 
 impl Request {
@@ -100,8 +105,12 @@ impl Request {
                     .build()
                     .call()
             }
-            Method::Post => {
-                let mut builder = agent().post(&self.url).header("Content-Type", "application/json");
+            Method::Post | Method::Patch => {
+                let mut builder = match self.method {
+                    Method::Patch => agent().patch(&self.url),
+                    _ => agent().post(&self.url),
+                }
+                .header("Content-Type", "application/json");
                 for (name, value) in &self.headers {
                     builder = builder.header(name, value);
                 }

@@ -147,8 +147,10 @@ jobs:
         if: steps.komac.outputs.needed == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        # apply without --yes passes --dry-run to komac. It re-checks PRs
-        # and files first, and records each result in the run log.
+        # apply without --yes has komac write the manifests and exit. It
+        # re-checks PRs and files first, holds an update whose installer
+        # type, architecture or scope changed (status `review`), and records
+        # each result in the run log.
         run: >-
           ./target/release/pkgscout apply --plan data/komac_plan_new.json
           --limit ${{ inputs.dry_run_limit || '15' }}
@@ -157,6 +159,12 @@ jobs:
       - name: Debug CSV
         if: always()
         run: ./target/release/pkgscout debug-csv --html data/packages.html || true
+
+      # Installer URLs of all of winget-pkgs, a share per run; a URL is
+      # reported only after a month of failures. Plain HTTP, no API quota.
+      - name: Dead installer URLs (no API quota)
+        if: always()
+        run: ./target/release/pkgscout dead-urls --max-urls 5000 --minutes 15 --out data || true
 
       - name: Save state
         if: always()
@@ -195,6 +203,12 @@ jobs:
               echo '```'
               tail -n +2 data/komac_dryrun.csv | awk -F, '{print $3}' | sort | uniq -c | sort -rn
               echo '```'
+              if grep -q ',review,' data/komac_dryrun.csv; then
+                echo "Held for review: the installer type, architecture or scope changed (check before running):"
+                echo '```'
+                grep ',review,' data/komac_dryrun.csv | cut -c1-300
+                echo '```'
+              fi
               if grep -q ',failed,' data/komac_dryrun.csv; then
                 echo "Failed in the dry run (do not submit these as they are):"
                 echo '```'
@@ -208,6 +222,15 @@ jobs:
               echo
               echo '```'
               cat data/komac_plan.txt
+              echo '```'
+              echo "</details>"
+            fi
+            if [ -s data/dead_remove_commands.txt ]; then
+              echo
+              echo "<details><summary>Dead installer URLs: $(grep -c . data/dead_remove_commands.txt) version(s) to remove (failed for a month)</summary>"
+              echo
+              echo '```'
+              head -c 60000 data/dead_remove_commands.txt
               echo '```'
               echo "</details>"
             fi
@@ -233,6 +256,10 @@ jobs:
           [ -s data/komac_plan.txt ] && total=$(grep -c . data/komac_plan.txt)
           failed=0
           [ -s data/komac_dryrun.csv ] && failed=$(grep -c ',failed,' data/komac_dryrun.csv || true)
+          review=0
+          [ -s data/komac_dryrun.csv ] && review=$(grep -c ',review,' data/komac_dryrun.csv || true)
+          dead=0
+          [ -s data/dead_remove_commands.txt ] && dead=$(grep -c . data/dead_remove_commands.txt)
           gh label create komac-commands --color 0E8A16 \
             --description "Updated by the Komac commands workflow" --force >/dev/null
           number=$(gh issue list --label komac-commands --state open --limit 1 --json number --jq '.[0].number // empty')
@@ -241,6 +268,8 @@ jobs:
           - new since the previous run: $new
           - all current commands: $total
           - failed in the komac dry run: $failed
+          - held for review (installer type, architecture or scope changed): $review
+          - versions with dead installer URLs (a month of failures): $dead
 
           Commands and files are on the run page and in its artifact.
           Nothing is submitted automatically."
@@ -253,11 +282,18 @@ jobs:
           fi
           if [ "$new" -gt 0 ]; then
             {
-              echo "@$OWNER $new new komac command(s), $failed failed in the dry run: $RUN_URL"
+              echo "@$OWNER $new new komac command(s), $failed failed in the dry run, $review held for review: $RUN_URL"
               echo
               echo '```'
-              head -c 60000 data/komac_plan_new.txt
+              head -c 50000 data/komac_plan_new.txt
               echo '```'
+              if [ "$review" -gt 0 ]; then
+                echo
+                echo "Held for review, do not run these as they are:"
+                echo '```'
+                grep ',review,' data/komac_dryrun.csv | cut -c1-300
+                echo '```'
+              fi
             } > comment.md
             gh issue comment "$number" --body-file comment.md >/dev/null
           fi
@@ -277,5 +313,8 @@ jobs:
             data/debug_all_packages.csv
             data/packages.html
             data/UpstreamNewer.csv
+            data/dead_urls.csv
+            data/dead_versions.csv
+            data/dead_remove_commands.txt
           if-no-files-found: warn
           retention-days: 14

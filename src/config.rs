@@ -52,6 +52,7 @@ pub struct Config {
     pub my_login: Option<String>,
     pub plan: PlanConfig,
     pub apply: ApplyConfig,
+    pub dead_urls: DeadUrlConfig,
     /// Packages never to update, each with the reason.
     pub skip: Vec<SkipRule>,
 }
@@ -145,6 +146,9 @@ pub struct ApplyConfig {
     pub retries: u32,
     /// Wait before the first retry; doubles for each later one.
     pub retry_wait_seconds: u64,
+    /// After a submission, close your older open PRs for the same package
+    /// (needs `my_login`).
+    pub close_superseded: bool,
 }
 
 impl Default for Config {
@@ -157,7 +161,41 @@ impl Default for Config {
             my_login: None,
             plan: PlanConfig::default(),
             apply: ApplyConfig::default(),
+            dead_urls: DeadUrlConfig::default(),
             skip: Vec::new(),
+        }
+    }
+}
+
+/// `dead-urls`: when an installer URL counts as dead, and how hard to check.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeadUrlConfig {
+    /// Days from the first failure to the latest one before a URL is
+    /// reported. Any success in between starts over.
+    pub fail_days: f64,
+    /// Different days with a failure, at least.
+    pub min_failed_days: i64,
+    /// Recheck a URL that is failing after this many hours.
+    pub failing_hours: f64,
+    /// Recheck a working URL after this many days.
+    pub healthy_days: f64,
+    /// Requests at the same time, and at most this many to one host.
+    pub workers: usize,
+    pub per_host: usize,
+    pub timeout_seconds: u64,
+}
+
+impl Default for DeadUrlConfig {
+    fn default() -> Self {
+        Self {
+            fail_days: 30.0,
+            min_failed_days: 4,
+            failing_hours: 20.0,
+            healthy_days: 14.0,
+            workers: 16,
+            per_host: 4,
+            timeout_seconds: 30,
         }
     }
 }
@@ -168,6 +206,7 @@ impl Default for ApplyConfig {
             pause_seconds: 0,
             retries: 2,
             retry_wait_seconds: 30,
+            close_superseded: true,
         }
     }
 }

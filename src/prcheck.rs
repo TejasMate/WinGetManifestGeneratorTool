@@ -505,6 +505,80 @@ pub fn is_update_pr_any_version(title: &str, package_id: &str) -> bool {
             .any(|word| lower.contains(word))
 }
 
+/// The version a PR title names after the package identifier:
+/// `New version: Foo.Bar version 1.2.3` and `Update Foo.Bar to v1.2.3`
+/// both give `1.2.3`.
+pub fn title_version(title: &str, package_id: &str) -> Option<String> {
+    let lower = title.to_ascii_lowercase();
+    let at = lower.find(&package_id.to_ascii_lowercase())? + package_id.len();
+    title[at..]
+        .split(|c: char| c.is_whitespace() || c == '(' || c == ')' || c == ',')
+        .map(|word| word.trim_matches(|c: char| c == '"' || c == '\'' || c == '`'))
+        .map(|word| word.strip_prefix(['v', 'V']).filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(word))
+        .find(|word| word.starts_with(|c: char| c.is_ascii_digit()))
+        .map(|word| word.trim_end_matches('.').to_string())
+}
+
+/// Your open update PRs for this package with an older version than
+/// `new_version`: the ones a new submission makes useless.
+pub fn superseded<'a>(hits: &'a [PrHit], package_id: &str, new_version: &str, my_login: &str, new_pr: Option<u64>) -> Vec<&'a PrHit> {
+    hits.iter()
+        .filter(|hit| hit.state == "open" && hit.author.eq_ignore_ascii_case(my_login))
+        .filter(|hit| Some(hit.number) != new_pr)
+        .filter(|hit| is_update_pr_any_version(&hit.title, package_id))
+        .filter(|hit| {
+            title_version(&hit.title, package_id)
+                .map(|old| crate::version::compare_versions(&old, new_version) == std::cmp::Ordering::Less)
+                .unwrap_or(false)
+        })
+        .collect()
+}
+
+/// Send one write request to the GitHub REST API.
+fn github_write(method: &str, url: &str, body: serde_json::Value, token: &str) -> anyhow::Result<()> {
+    let request = if method == "PATCH" { crate::http::patch(url) } else { crate::http::post(url) };
+    request
+        .set("User-Agent", USER_AGENT)
+        .set("Accept", "application/vnd.github+json")
+        .set("Authorization", &format!("Bearer {token}"))
+        .timeout(Duration::from_secs(30))
+        .send_json(body)?;
+    Ok(())
+}
+
+/// Close your older open PRs for a package after a newer version was
+/// submitted, each with a comment pointing at the new PR. Returns the URLs
+/// closed.
+pub fn close_superseded(
+    target_repo: &str,
+    package_id: &str,
+    new_version: &str,
+    new_pr_url: &str,
+    my_login: &str,
+    token: &str,
+) -> anyhow::Result<Vec<String>> {
+    let new_pr = new_pr_url.rsplit('/').next().and_then(|n| n.parse::<u64>().ok());
+    let hits = package_prs(target_repo, package_id, Some(token))?;
+    let mut closed = Vec::new();
+    for hit in superseded(&hits, package_id, new_version, my_login, new_pr) {
+        let api = format!("https://api.github.com/repos/{target_repo}");
+        github_write(
+            "POST",
+            &format!("{api}/issues/{}/comments", hit.number),
+            serde_json::json!({ "body": format!("Superseded by {new_pr_url} (version {new_version}).") }),
+            token,
+        )?;
+        github_write(
+            "PATCH",
+            &format!("{api}/pulls/{}", hit.number),
+            serde_json::json!({ "state": "closed" }),
+            token,
+        )?;
+        closed.push(hit.url.clone());
+    }
+    Ok(closed)
+}
+
 /// What the package's PR history says about planning this version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum History {
@@ -588,6 +662,36 @@ pub fn judge_history(hits: &[PrHit], package_id: &str, version: &str, rules: &Hi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_from_pr_titles() {
+        assert_eq!(title_version("New version: Foo.Bar version 1.2.3", "Foo.Bar").as_deref(), Some("1.2.3"));
+        assert_eq!(title_version("Update Foo.Bar to v1.2.3", "Foo.Bar").as_deref(), Some("1.2.3"));
+        assert_eq!(title_version("Foo.Bar 2.0 (#123)", "Foo.Bar").as_deref(), Some("2.0"));
+        assert_eq!(title_version("Remove Foo.Bar", "Foo.Bar"), None);
+    }
+
+    #[test]
+    fn only_my_older_open_prs_are_superseded() {
+        let hit = |number: u64, title: &str, state: &str, author: &str| PrHit {
+            number,
+            title: title.into(),
+            state: state.into(),
+            author: author.into(),
+            url: format!("https://github.com/o/r/pull/{number}"),
+        };
+        let hits = vec![
+            hit(9, "New version: Foo.Bar version 1.3.0", "open", "me"),
+            hit(8, "New version: Foo.Bar version 1.2.0", "open", "me"),
+            hit(7, "New version: Foo.Bar version 1.1.0", "open", "someone"),
+            hit(6, "New version: Foo.Bar version 1.0.0", "closed", "me"),
+            hit(5, "Remove version: Foo.Bar version 0.9", "open", "me"),
+            hit(4, "New version: Foo.Bar.Beta version 1.0.0", "open", "me"),
+            hit(3, "New version: Foo.Bar version 1.4.0", "open", "Me"),
+        ];
+        let found: Vec<u64> = superseded(&hits, "Foo.Bar", "1.3.0", "me", Some(9)).iter().map(|h| h.number).collect();
+        assert_eq!(found, vec![8]);
+    }
 
     #[test]
     fn matches_our_removal_title() {

@@ -9,6 +9,13 @@
 //! - A rerun of the same plan skips items already `submitted`. An item left
 //!   `running` by an interrupted run is tried again; the PR search before it
 //!   catches a PR that was in fact created.
+//! - komac writes the manifests to a folder first (`--output --exit`). The
+//!   new installer manifest is compared with the current one: another
+//!   installer type, architecture or scope holds the item for review
+//!   (`review`). Otherwise `komac submit` sends that folder, so installers
+//!   are downloaded once.
+//! - After a submission, your older open PRs for the package are closed
+//!   with a comment pointing at the new one (`apply.close_superseded`).
 
 use crate::komac::PlanItem;
 use crate::state::State;
@@ -35,6 +42,11 @@ pub struct ApplyOptions<'a> {
     pub settings: &'a crate::config::PlanConfig,
     pub target_repo: &'a str,
     pub plan_label: &'a str,
+    /// winget-pkgs clone, for the current manifest in the shape check.
+    pub repo_root: &'a std::path::Path,
+    /// Close your older open PRs for a package after submitting a newer one.
+    pub close_superseded: bool,
+    pub my_login: Option<&'a str>,
 }
 
 #[derive(Debug, Default)]
@@ -44,6 +56,8 @@ pub struct ApplySummary {
     pub failed: usize,
     pub skipped: usize,
     pub already_done: usize,
+    /// Held because the installer type, architecture or scope changed.
+    pub review: usize,
     /// (package, version, status, detail) for every item handled this run.
     pub results: Vec<(String, String, String, String)>,
 }
@@ -70,22 +84,33 @@ pub fn find_pr_url(output: &[String], target_repo: &str) -> Option<String> {
 }
 
 /// Run komac, echo its output live, and return (success, exit code, lines).
-fn run_komac(item: &PlanItem, dry_run: bool) -> std::io::Result<(bool, i32, Vec<String>)> {
-    let mut command = Command::new("komac");
-    command
-        .arg("update")
-        .arg(&item.package_id)
-        .arg("--version")
-        .arg(&item.version)
-        .arg("--urls")
-        .args(&item.urls);
+/// komac arguments that write the manifests for `item` into `dir` and
+/// exit without submitting.
+fn generate_args(item: &PlanItem, dir: &std::path::Path) -> Vec<String> {
+    let mut args = vec![
+        "update".to_string(),
+        item.package_id.clone(),
+        "--version".to_string(),
+        item.version.clone(),
+        "--urls".to_string(),
+    ];
+    args.extend(item.urls.iter().cloned());
     if let Some(url) = &item.release_notes_url {
-        command.arg("--release-notes-url").arg(url);
+        args.push("--release-notes-url".to_string());
+        args.push(url.clone());
     }
-    command.arg("--submit");
-    if dry_run {
-        command.arg("--dry-run");
-    }
+    // The PR search already ran in verify_before_submit.
+    args.push("--skip-pr-check".to_string());
+    args.push("--output".to_string());
+    args.push(dir.to_string_lossy().to_string());
+    args.push("--exit".to_string());
+    args
+}
+
+/// Run komac with `args`, showing its output live and capturing it.
+fn run_komac(args: &[String]) -> std::io::Result<(bool, i32, Vec<String>)> {
+    let mut command = Command::new("komac");
+    command.args(args);
     command
         .stdin(Stdio::inherit())
         .stdout(Stdio::piped())
@@ -149,11 +174,14 @@ pub fn is_temporary_failure(lines: &[String]) -> bool {
 }
 
 fn last_meaningful(lines: &[String]) -> String {
+    static ANSI: OnceLock<Regex> = OnceLock::new();
+    let ansi = ANSI.get_or_init(|| Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").expect("ansi regex"));
     lines
         .iter()
         .rev()
-        .find(|line| !line.trim().is_empty())
-        .map(|line| line.trim().chars().take(300).collect())
+        .map(|line| ansi.replace_all(line, "").trim().to_string())
+        .find(|line| !line.is_empty())
+        .map(|line| line.chars().take(300).collect())
         .unwrap_or_default()
 }
 
@@ -214,71 +242,30 @@ pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Resul
             std::thread::sleep(Duration::from_secs(options.pause_seconds));
         }
         eprintln!(
-            "{label}: $ komac update {} --version {} --urls ({} URL){}",
+            "{label}: $ komac update {} --version {} --urls ({} URL) --output <temp> --exit",
             item.package_id,
             item.version,
             item.urls.len(),
-            if options.dry_run { " --dry-run" } else { "" }
         );
         state.set_apply_result(run_id, &item.package_id, &item.version, "running", "", None)?;
         ran_komac = true;
         komac_runs += 1;
-        // Temporary failures (network, rate limit, server errors) are
-        // tried again after a wait that doubles each time.
-        let mut outcome = run_komac(item, options.dry_run);
-        let mut tries = 1u32;
-        while let Ok((false, _, lines)) = &outcome {
-            if tries > options.retries || !is_temporary_failure(lines) {
-                break;
-            }
-            let wait = options.retry_wait_seconds.saturating_mul(1 << (tries - 1).min(6));
-            eprintln!("{label}: temporary failure, trying again in {wait}s ({tries}/{})", options.retries);
-            std::thread::sleep(Duration::from_secs(wait));
-            tries += 1;
-            outcome = run_komac(item, options.dry_run);
+        let dir = std::env::temp_dir()
+            .join("pkgscout-apply")
+            .join(format!("{}-{}", item.package_id, item.version));
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            let detail = format!("could not create {}: {error}", dir.display());
+            state.set_apply_result(run_id, &item.package_id, &item.version, "failed", &detail, None)?;
+            summary.failed += 1;
+            continue;
         }
-        match outcome {
-            Ok((true, _, lines)) => {
-                let pr_url = find_pr_url(&lines, options.target_repo);
-                let status = if options.dry_run { "dry-run" } else { "submitted" };
-                state.set_apply_result(
-                    run_id,
-                    &item.package_id,
-                    &item.version,
-                    status,
-                    if options.dry_run { "komac dry run passed" } else { "komac exit 0" },
-                    pr_url.as_deref(),
-                )?;
-                if options.dry_run {
-                    summary.dry_run += 1;
-                } else {
-                    summary.submitted += 1;
-                    if let Some(url) = &pr_url {
-                        eprintln!("{label}: submitted {url}");
-                    }
-                }
-            }
-            Ok((false, code, lines)) => {
-                let kind = if is_temporary_failure(&lines) {
-                    format!("temporary, gave up after {tries} tries; ")
-                } else {
-                    String::new()
-                };
-                let detail = format!("{kind}exit {code}: {}", last_meaningful(&lines));
-                eprintln!("{label}: failed ({detail})");
-                state.set_apply_result(run_id, &item.package_id, &item.version, "failed", &detail, None)?;
-                summary.failed += 1;
-            }
-            Err(error) => {
-                let detail = format!("could not run komac: {error}");
-                eprintln!("{label}: {detail}");
-                state.set_apply_result(run_id, &item.package_id, &item.version, "failed", &detail, None)?;
-                summary.failed += 1;
-                if error.kind() == std::io::ErrorKind::NotFound {
-                    // komac is missing: every later item would fail the same way.
-                    break;
-                }
-            }
+        let (status, detail, pr_url) = handle_item(item, &dir, &label, options, &mut summary);
+        let _ = std::fs::remove_dir_all(&dir);
+        state.set_apply_result(run_id, &item.package_id, &item.version, &status, &detail, pr_url.as_deref())?;
+        if detail.starts_with("could not run komac") && detail.contains("not found") {
+            // komac is missing: every later item would fail the same way.
+            break;
         }
     }
     state.finish_apply_run(run_id)?;
@@ -292,6 +279,112 @@ pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Resul
             .push((item.package_id.clone(), item.version.clone(), status, detail));
     }
     Ok(summary)
+}
+
+/// Run komac, trying again after temporary failures (network, rate limit,
+/// server errors) with a wait that doubles each time.
+fn run_retrying(args: &[String], label: &str, options: &ApplyOptions) -> (std::io::Result<(bool, i32, Vec<String>)>, u32) {
+    let mut outcome = run_komac(args);
+    let mut tries = 1u32;
+    while let Ok((false, _, lines)) = &outcome {
+        if tries > options.retries || !is_temporary_failure(lines) {
+            break;
+        }
+        let wait = options.retry_wait_seconds.saturating_mul(1 << (tries - 1).min(6));
+        eprintln!("{label}: temporary failure, trying again in {wait}s ({tries}/{})", options.retries);
+        std::thread::sleep(Duration::from_secs(wait));
+        tries += 1;
+        outcome = run_komac(args);
+    }
+    (outcome, tries)
+}
+
+/// The failure detail for a komac run that did not succeed.
+fn failure(outcome: std::io::Result<(bool, i32, Vec<String>)>, tries: u32) -> String {
+    match outcome {
+        Ok((_, code, lines)) => {
+            let kind = if is_temporary_failure(&lines) {
+                format!("temporary, gave up after {tries} tries; ")
+            } else {
+                String::new()
+            };
+            format!("{kind}exit {code}: {}", last_meaningful(&lines))
+        }
+        Err(error) => format!("could not run komac: {error}"),
+    }
+}
+
+/// Generate, check the installer shape, then submit (unless dry run) and
+/// close superseded PRs. Returns (status, detail, PR URL).
+fn handle_item(
+    item: &PlanItem,
+    dir: &std::path::Path,
+    label: &str,
+    options: &ApplyOptions,
+    summary: &mut ApplySummary,
+) -> (String, String, Option<String>) {
+    let (outcome, tries) = run_retrying(&generate_args(item, dir), label, options);
+    if !matches!(outcome, Ok((true, _, _))) {
+        let detail = failure(outcome, tries);
+        eprintln!("{label}: failed ({detail})");
+        summary.failed += 1;
+        return ("failed".into(), detail, None);
+    }
+    let Some(generated) = crate::shape::find_installer_manifest(dir) else {
+        summary.failed += 1;
+        return ("failed".into(), "komac wrote no installer manifest".into(), None);
+    };
+    let shape_note = match crate::shape::newest_installer_manifest(options.repo_root, &item.package_id) {
+        Some(current) => match crate::shape::check(&current, &generated) {
+            Ok(Some(why)) => {
+                eprintln!("{label}: held: {why}");
+                summary.review += 1;
+                return ("review".into(), why, None);
+            }
+            Ok(None) => "same installer types, architectures and scopes",
+            Err(error) => {
+                eprintln!("{label}: shape not checked: {error}");
+                "shape not checked (manifest unreadable)"
+            }
+        },
+        None => "shape not checked (current manifest not in the winget-pkgs clone)",
+    };
+    if options.dry_run {
+        summary.dry_run += 1;
+        return ("dry-run".into(), format!("komac generated the manifests; {shape_note}"), None);
+    }
+    let folder = generated.parent().unwrap_or(dir).to_string_lossy().to_string();
+    let submit = vec!["submit".to_string(), folder, "--yes".to_string()];
+    let (outcome, tries) = run_retrying(&submit, label, options);
+    let lines = match outcome {
+        Ok((true, _, lines)) => lines,
+        other => {
+            let detail = failure(other, tries);
+            eprintln!("{label}: submit failed ({detail})");
+            summary.failed += 1;
+            return ("failed".into(), detail, None);
+        }
+    };
+    summary.submitted += 1;
+    let pr_url = find_pr_url(&lines, options.target_repo);
+    let mut detail = format!("submitted; {shape_note}");
+    if let Some(url) = &pr_url {
+        eprintln!("{label}: submitted {url}");
+        if let (true, Some(login), Some(token)) = (options.close_superseded, options.my_login, options.token) {
+            match crate::prcheck::close_superseded(options.target_repo, &item.package_id, &item.version, url, login, token) {
+                Ok(closed) if !closed.is_empty() => {
+                    eprintln!("{label}: closed older PRs: {}", closed.join(" "));
+                    detail.push_str(&format!("; closed older PRs {}", closed.join(" ")));
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("{label}: could not close older PRs: {error}");
+                    detail.push_str(&format!("; older PRs not closed ({error})"));
+                }
+            }
+        }
+    }
+    ("submitted".into(), detail, pr_url)
 }
 
 /// Write this run's results as CSV (package, version, status, detail).
@@ -514,6 +607,21 @@ mod tests {
     }
 
     #[test]
+    fn failure_text_has_no_colour_codes() {
+        let lines = vec!["0: \x1b[91mInno Setup version 7.1.1 is newer\x1b[0m".to_string(), "  ".to_string()];
+        assert_eq!(last_meaningful(&lines), "0: Inno Setup version 7.1.1 is newer");
+    }
+
+    #[test]
+    fn komac_writes_manifests_and_exits() {
+        let args = generate_args(&item("A.Pkg", None), std::path::Path::new("out"));
+        let joined = args.join(" ");
+        assert!(joined.starts_with("update A.Pkg --version 1.1 --urls "), "{joined}");
+        assert!(joined.ends_with("--skip-pr-check --output out --exit"), "{joined}");
+        assert!(!args.iter().any(|arg| arg == "--submit"));
+    }
+
+    #[test]
     fn unchecked_items_are_skipped_and_logged_and_submitted_are_not_rerun() {
         let dir = std::env::temp_dir().join(format!("wt-apply-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
@@ -537,6 +645,9 @@ mod tests {
             settings: &settings,
             target_repo: "microsoft/winget-pkgs",
             plan_label: "test",
+            repo_root: std::path::Path::new("../winget-pkgs"),
+            close_superseded: false,
+            my_login: None,
         };
         // A previous run submitted B already.
         state.set_apply_result(0, "B.Pkg", "1.1", "submitted", "", Some("u")).unwrap();

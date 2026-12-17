@@ -32,3 +32,13 @@ type_check = true                    # read 2 MB of each new installer; review i
 pause_seconds = 0                    # wait between komac submissions
 retries = 2                          # extra tries after a temporary komac failure (network, rate limit)
 retry_wait_seconds = 30              # first wait; doubles for each later try
+close_superseded = true              # close your older open PRs for a package after submitting a newer version (needs my_login)
+
+[dead_urls]
+fail_days = 30.0                     # report a URL only after it failed from day 1 to day 31 ...
+min_failed_days = 4                  # ... on at least this many different days, with no success in between
+failing_hours = 20.0                 # recheck failing URLs about daily
+healthy_days = 14.0                  # recheck working URLs every two weeks (360k URLs in winget-pkgs)
+workers = 16                         # requests at the same time
+per_host = 4                         # at most this many to one host at a time
+timeout_seconds = 30
