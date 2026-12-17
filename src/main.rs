@@ -282,6 +282,14 @@ enum Command {
         /// winget-pkgs clone. Default: `repo_root` in the config file, else ../winget-pkgs
         #[arg(long)]
         repo_root: Option<PathBuf>,
+        /// With --removal-plan: download each shared file and keep only rows
+        /// where the live file matches the newest version. Held rows go to
+        /// <plan>.held.csv with the reason.
+        #[arg(long)]
+        verify_live: bool,
+        /// With --verify-live: check at most N rows (the rest are held)
+        #[arg(long)]
+        live_limit: Option<usize>,
         /// Legacy CSV file path. No file is written when neither --out nor
         /// --output is given. --output wins over --out when both are given.
         #[arg(long)]
@@ -494,6 +502,30 @@ fn write_proof_note(path: &Path, extra: serde_json::Value) {
             Ok(())
         });
     }
+}
+
+fn write_removal_csv(path: &Path, rows: &[vanity::RemovalRow]) -> Result<()> {
+    let mut writer = csv::Writer::from_path(path)?;
+    writer.write_record([
+        "PackageIdentifier",
+        "Version",
+        "Folder",
+        "NewestVersion",
+        "InstallerUrls",
+        "Reason",
+    ])?;
+    for row in rows {
+        writer.write_record([
+            row.package_id.as_str(),
+            row.version.as_str(),
+            row.folder.as_str(),
+            row.newest_version.as_str(),
+            row.urls.join(";").as_str(),
+            row.reason.as_str(),
+        ])?;
+    }
+    writer.flush()?;
+    Ok(())
 }
 
 fn read_removal_rows(path: &PathBuf) -> Result<Vec<vanity::RemovalRow>> {
@@ -1764,6 +1796,7 @@ fn main() -> Result<()> {
                     force,
                     extra_sources,
                     my_login: config.my_login(),
+                    fixed_releases: HashMap::new(),
                 },
                 cache.as_ref(),
             );
@@ -1788,6 +1821,8 @@ fn main() -> Result<()> {
         }
         Command::Vanity {
             repo_root,
+            verify_live,
+            live_limit,
             out,
             output,
             db,
@@ -1948,27 +1983,20 @@ fn main() -> Result<()> {
                 let entries = vanity::read_full_entries(&repo_root);
                 if let Some(path) = &removal_plan {
                     ensure_parent(path)?;
-                    let rows = vanity::removal_plan(entries.clone());
-                    let mut writer = csv::Writer::from_path(path)?;
-                    writer.write_record([
-                        "PackageIdentifier",
-                        "Version",
-                        "Folder",
-                        "NewestVersion",
-                        "InstallerUrls",
-                        "Reason",
-                    ])?;
-                    for row in &rows {
-                        writer.write_record([
-                            row.package_id.as_str(),
-                            row.version.as_str(),
-                            row.folder.as_str(),
-                            row.newest_version.as_str(),
-                            row.urls.join(";").as_str(),
-                            row.reason.as_str(),
-                        ])?;
+                    let mut rows = vanity::removal_plan(entries.clone());
+                    if verify_live {
+                        let (safe, held) = vanity::verify_live(rows, &entries, live_limit);
+                        let held_path = path.with_extension("held.csv");
+                        write_removal_csv(&held_path, &held)?;
+                        println!(
+                            "  live check: {} safe to remove, {} held ({})",
+                            safe.len(),
+                            held.len(),
+                            held_path.display()
+                        );
+                        rows = safe;
                     }
-                    writer.flush()?;
+                    write_removal_csv(path, &rows)?;
                     println!(
                         "  removal plan folders   : {} ({})",
                         rows.len(),
@@ -2146,6 +2174,9 @@ fn main() -> Result<()> {
         }
     }
 }
+
+#[cfg(test)]
+mod pipeline_tests;
 
 #[cfg(test)]
 mod timeout_tests {

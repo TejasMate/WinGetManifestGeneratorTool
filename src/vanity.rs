@@ -583,6 +583,141 @@ pub fn removal_plan(entries: Vec<FullEntry>) -> Vec<RemovalRow> {
     rows
 }
 
+/// SHA-256 of the file at `url`, streamed (nothing is kept on disk).
+pub fn live_sha256(url: &str) -> anyhow::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    // 15 minutes for the whole file, but give up after 60 s without data.
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(900))
+        .timeout_read(std::time::Duration::from_secs(60))
+        .build();
+    let response = agent
+        .get(url)
+        .set("User-Agent", "winget-tool/0.1 (+live hash check)")
+        .call()?;
+    let mut reader = response.into_reader();
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 16];
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:X}", hasher.finalize()))
+}
+
+/// What the live file says about removing one old version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveVerdict {
+    /// The live file is the newest version's: the old versions are broken.
+    Remove,
+    /// The live file is this old version's: the newest manifest is stale.
+    KeepOld,
+    /// The live file matches no version in the repository.
+    MatchesNone,
+}
+
+/// Judge one URL: the live hash against the hashes the manifests record
+/// for the newest version and for the old version proposed for removal.
+pub fn live_verdict(live: &str, newest: &HashSet<String>, old: &HashSet<String>) -> LiveVerdict {
+    let live = live.to_ascii_uppercase();
+    if newest.contains(&live) {
+        LiveVerdict::Remove
+    } else if old.contains(&live) {
+        LiveVerdict::KeepOld
+    } else {
+        LiveVerdict::MatchesNone
+    }
+}
+
+/// Check removal rows against the live files. Returns (rows safe to
+/// remove, rows held back with the reason). At most `limit` rows are
+/// checked; the rest are held as "not checked".
+pub fn verify_live(
+    rows: Vec<RemovalRow>,
+    entries: &[FullEntry],
+    limit: Option<usize>,
+) -> (Vec<RemovalRow>, Vec<RemovalRow>) {
+    // Recorded hashes per (package, version, url).
+    let mut recorded: HashMap<(String, String, String), HashSet<String>> = HashMap::new();
+    for (package_id, version, url, sha, _folder) in entries {
+        recorded
+            .entry((package_id.to_ascii_lowercase(), version.clone(), url.to_ascii_lowercase()))
+            .or_default()
+            .insert(sha.to_ascii_uppercase());
+    }
+    let mut live_cache: HashMap<String, Result<String, String>> = HashMap::new();
+    let (mut safe, mut held) = (Vec::new(), Vec::new());
+    for (index, mut row) in rows.into_iter().enumerate() {
+        if limit.is_some_and(|limit| index >= limit) {
+            row.reason = format!("{}; live file not checked (limit reached)", row.reason);
+            held.push(row);
+            continue;
+        }
+        let package = row.package_id.to_ascii_lowercase();
+        let mut problem: Option<String> = None;
+        for url in &row.urls {
+            let key = url.to_ascii_lowercase();
+            let live = live_cache
+                .entry(key.clone())
+                .or_insert_with(|| {
+                    eprintln!("vanity: hashing live file {url}");
+                    let started = std::time::Instant::now();
+                    let result = live_sha256(url).map_err(|error| error.to_string());
+                    eprintln!(
+                        "vanity:   {} in {:.1}s",
+                        if result.is_ok() { "hashed" } else { "failed" },
+                        started.elapsed().as_secs_f64()
+                    );
+                    result
+                })
+                .clone();
+            let empty = HashSet::new();
+            let newest = recorded
+                .get(&(package.clone(), row.newest_version.clone(), key.clone()))
+                .unwrap_or(&empty);
+            let old = recorded
+                .get(&(package.clone(), row.version.clone(), key.clone()))
+                .unwrap_or(&empty);
+            let verdict = match live {
+                Ok(hash) => live_verdict(&hash, newest, old),
+                Err(error) => {
+                    problem = Some(format!("live file could not be read ({error})"));
+                    break;
+                }
+            };
+            match verdict {
+                LiveVerdict::Remove => {}
+                LiveVerdict::KeepOld => {
+                    problem = Some(format!(
+                        "keep: the live file matches this version, so the newest manifest ({}) is the stale one",
+                        row.newest_version
+                    ));
+                    break;
+                }
+                LiveVerdict::MatchesNone => {
+                    problem = Some("the live file matches no version; the newest manifest needs a new hash".into());
+                    break;
+                }
+            }
+        }
+        match problem {
+            None => {
+                row.reason = format!("{}; live file matches the newest version", row.reason);
+                safe.push(row);
+            }
+            Some(why) => {
+                row.reason = why;
+                held.push(row);
+            }
+        }
+    }
+    (safe, held)
+}
+
 #[derive(Debug, Clone)]
 pub struct CrossRow {
     pub url: String,
@@ -877,5 +1012,18 @@ Installers:
         let set = different_hash_packages(entries);
         assert!(set.contains("teamviewer.teamviewer.quicksupport"));
         assert_eq!(set.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    #[test]
+    fn live_hash_decides_removal() {
+        let set = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
+        assert_eq!(live_verdict("aa", &set(&["AA"]), &set(&["BB"])), LiveVerdict::Remove);
+        assert_eq!(live_verdict("bb", &set(&["AA"]), &set(&["BB"])), LiveVerdict::KeepOld);
+        assert_eq!(live_verdict("cc", &set(&["AA"]), &set(&["BB"])), LiveVerdict::MatchesNone);
     }
 }

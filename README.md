@@ -15,12 +15,13 @@ are in [`legacy/python-v0/`](legacy/python-v0/).
 |---|---|---|---|
 | Index | `index` | none | Reads the newest installer manifest of every package in a local winget-pkgs clone (packages that left winget-pkgs are dropped) and finds its source (GitHub repo, GitLab, Gitea/Forgejo/Codeberg, Bitbucket, SourceForge, SourceHut, `latest.yml`). |
 | Sweep | `sweep` | no API quota | Gets every repository's tags from the public releases feed (ETag cached) or `git ls-remote`, and picks a tag **per package**: prereleases, other components (`sdk-v5.0`), other major lines and other numbering schemes are rejected. |
-| Plan | `plan --urls` | GitHub API (PR search; GitHub releases) | Release files from GitHub, GitLab, Gitea/Forgejo/Codeberg or SourceForge, then the shared candidate check: version style (padded to WinGet's style when safe, else review), release flags (draft, prerelease, age), one-to-one match of the new release's files to the current installers, file check (fully uploaded, reachable, size close to the current file), current-URL reuse, and a search for an existing update PR. Writes `komac_plan.json`, `komac_plan.txt`, `komac_plan_new.txt` (new since the last run) and `komac_skipped.csv` (reason per package). Non-GitHub commands carry `--release-notes-url`. |
-| Apply | `apply` | komac | Dry run unless `--yes`. Checks each item again right before komac runs, shows komac's output live, retries temporary failures (network, rate limit), and records every result in SQLite so a rerun resumes (`--only-failed` reruns just the failures). |
+| Plan | `plan --urls` | GitHub API (PR search; GitHub releases) | Release files from GitHub, GitLab, Gitea/Forgejo/Codeberg or SourceForge, then the shared candidate check: version style (padded to WinGet's style when safe, else review), release flags (draft, prerelease, age), one-to-one match of the new release's files to the current installers, file check (fully uploaded, reachable, size close to the current file), current-URL reuse, and the package's PR history: a PR for this version already exists, the last 3 updates all came from one other account (the publisher's bot or a maintainer; planned anyway after 72 h), or your own recent PRs were closed. Writes `komac_plan.json`, `komac_plan.txt`, `komac_plan_new.txt` / `.json` (new since the last run) and `komac_skipped.csv` (reason per package). Non-GitHub commands carry `--release-notes-url`. |
+| Apply | `apply` | komac | Dry run unless `--yes`. Checks each item again right before komac runs, shows komac's output live, retries temporary failures (network, rate limit), and records every result in SQLite so a rerun resumes (`--only-failed` reruns just the failures, `--limit`, `--report <csv>`). `apply --status` shows what happened to submitted PRs: merged, closed, waiting on you, validation failed. |
 | Debug | `debug-csv` | none | One CSV row per package with every stage's result. See below. |
 
 Other commands: `vanity` (same installer URL with different hashes across
-versions), `recheck-plan`, `removal-script`, `health`, `probe <owner/repo>`,
+versions; `--removal-plan <csv> --verify-live` keeps only old versions whose
+shared file now matches the newest version), `recheck-plan`, `removal-script`, `health`, `probe <owner/repo>`,
 `version-cmp <a> <b>`.
 
 ## Quick start
@@ -62,10 +63,18 @@ present, `data/komac_plan.json` / `data/komac_skipped.csv`.
 ## Scheduled run (every 3 hours)
 
 [`.github/workflows/komac-plan.yml`](.github/workflows/komac-plan.yml) runs
-`sweep`, `plan --urls` and `debug-csv` every 3 hours on GitHub Actions. It
-**never submits pull requests and never commits**: it publishes the checked
-komac commands on the run page and as an artifact, and you run them from
-your own machine after review.
+`sweep`, `plan --urls`, a komac dry run of the new commands, and
+`debug-csv` every 3 hours on GitHub Actions. It **never submits pull
+requests and never commits**: it publishes the checked komac commands on the
+run page and as an artifact, and you run them from your own machine after
+review.
+
+- Releases younger than 24 hours wait, so publishers' own bots go first.
+- komac (latest release, checksum-verified) dry-runs up to 15 new commands;
+  failures are listed on the run page.
+- One issue labelled `komac-commands` is updated every run, and a comment
+  that mentions you is added when there are new commands, so GitHub
+  notifies you. This is the workflow's only write permission.
 
 The state database travels between runs in the Actions cache. Saved plan
 results are reused for `recheck_hours` (default 24), so a run only checks new
@@ -96,6 +105,10 @@ cargo clippy --all-targets
 # Replays on real winget-pkgs history (needs ../winget-pkgs):
 cargo test --release -- --ignored history_replay yaml_vs_lines --nocapture
 ```
+
+`offline_pipeline_from_manifests_to_plan` runs index, tag picking, the
+debug CSV and the plan on a small generated winget-pkgs tree with no
+network; it is part of `cargo test`.
 
 ## License
 

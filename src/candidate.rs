@@ -106,6 +106,9 @@ pub struct PlanOptions {
     pub extra_sources: HashMap<String, String>,
     /// Your GitHub login, to tell your PRs from others' in the history.
     pub my_login: Option<String>,
+    /// Saved releases by `repo@tag`, used instead of the network when
+    /// present (the offline pipeline test). Empty in normal runs.
+    pub fixed_releases: HashMap<String, crate::komac::Release>,
 }
 
 pub fn komac_command(
@@ -169,7 +172,10 @@ pub fn check(
 
     let delay = Duration::from_millis(options.settings.rest_delay_ms);
     std::thread::sleep(delay);
-    let release = if is_github {
+    let fixed = options.fixed_releases.get(&format!("{}@{tag}", candidate.repo)).cloned();
+    let release = if let Some(release) = fixed {
+        Ok(release)
+    } else if is_github {
         crate::komac::fetch_release(&candidate.repo, &tag, token, delay)
     } else {
         let source = options
