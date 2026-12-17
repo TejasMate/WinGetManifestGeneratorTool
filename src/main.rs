@@ -269,6 +269,9 @@ enum Command {
         /// Check at most N candidates over the network; the rest wait for the next run
         #[arg(long)]
         max_checks: Option<usize>,
+        /// Skip releases younger than this (overrides plan.min_release_age_hours)
+        #[arg(long)]
+        min_release_age_hours: Option<f64>,
         /// Ignore saved plan results and check every candidate again
         #[arg(long)]
         force: bool,
@@ -1671,6 +1674,7 @@ fn main() -> Result<()> {
             no_pr_check,
             db,
             max_checks,
+            min_release_age_hours,
             force,
         } => {
             let repo_root = root(repo_root);
@@ -1732,6 +1736,9 @@ fn main() -> Result<()> {
             let mut plan_settings = config.plan.clone();
             plan_settings.allow_prerelease |= allow_prerelease;
             plan_settings.pr_check &= !no_pr_check;
+            if let Some(hours) = min_release_age_hours {
+                plan_settings.min_release_age_hours = hours;
+            }
             let (items, skipped, new_items) = komac::build_plan_with_options(
                 &candidates,
                 token.as_deref(),
@@ -1746,6 +1753,7 @@ fn main() -> Result<()> {
                     max_checks,
                     force,
                     extra_sources,
+                    my_login: config.my_login(),
                 },
                 cache.as_ref(),
             );

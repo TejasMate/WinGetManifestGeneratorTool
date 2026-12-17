@@ -104,6 +104,8 @@ pub struct PlanOptions {
     /// Non-GitHub source per lower-case package id (`gitlab:<url>` etc.),
     /// from the index.
     pub extra_sources: HashMap<String, String>,
+    /// Your GitHub login, to tell your PRs from others' in the history.
+    pub my_login: Option<String>,
 }
 
 pub fn komac_command(
@@ -245,15 +247,33 @@ pub fn check(
     let mut pr_checked_at = None;
     if options.settings.pr_check {
         std::thread::sleep(Duration::from_millis(options.settings.search_delay_ms));
-        let hits = crate::prcheck::update_prs(
-            &options.target_repo,
-            &candidate.package_id,
-            &version,
-            token,
-        )
-        .map_err(|error| format!("PR check failed (not submitting blind): {error}"))?;
-        if let Some(hit) = hits.first() {
-            return Err(format!("{} PR already exists: {}", hit.status(), hit.url));
+        // One search gives the package's whole PR history: a PR for this
+        // version, someone else keeping the package updated, or your own
+        // PRs being closed again and again.
+        let hits = crate::prcheck::package_prs(&options.target_repo, &candidate.package_id, token)
+            .map_err(|error| format!("PR check failed (not submitting blind): {error}"))?;
+        let rules = crate::prcheck::HistoryRules {
+            my_login: options.my_login.as_deref(),
+            maintainer_prs: options.settings.maintainer_prs,
+            maintainer_grace_hours: options.settings.maintainer_grace_hours,
+            release_age_hours: release.published_at.as_deref().and_then(age_hours),
+        };
+        match crate::prcheck::judge_history(&hits, &candidate.package_id, &version, &rules) {
+            crate::prcheck::History::Clear => {}
+            crate::prcheck::History::Duplicate(hit) => {
+                return Err(format!("{} PR already exists: {}", hit.status(), hit.url));
+            }
+            crate::prcheck::History::Maintained { author, count } => {
+                return Err(format!(
+                    "maintained by @{author}: the last {count} updates were all theirs (publisher bot or maintainer); planned only if they have not submitted after {}h",
+                    options.settings.maintainer_grace_hours
+                ));
+            }
+            crate::prcheck::History::YoursRejected { closed, of, latest } => {
+                return Err(format!(
+                    "review: {closed} of your last {of} PRs for this package were closed without merge (latest {latest})"
+                ));
+            }
         }
         pr_checked_at = Some(crate::now_iso());
     }

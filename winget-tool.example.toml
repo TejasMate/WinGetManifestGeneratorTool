@@ -5,6 +5,7 @@ repo_root = "../winget-pkgs"
 db = "data/upstream_state.db"
 token_env = "GITHUB_TOKEN"          # name of the variable, not the token
 target_repo = "microsoft/winget-pkgs"
+# my_login = "your-github-login"     # tells your PRs apart; env WINGET_TOOL_MY_LOGIN wins
 
 [plan]
 rest_delay_ms = 750                  # pause between GitHub REST calls
@@ -15,6 +16,8 @@ pr_check = true                      # skip when an open or merged PR has this v
 file_check = true                    # HEAD each new installer, compare size with the current one
 max_size_change = 4.0                # allowed size factor either way (quarter to 4x)
 recheck_hours = 24.0                 # reuse a saved plan result for the same package and tag
+maintainer_prs = 3                   # last N merged updates all by one other account: leave it to them
+maintainer_grace_hours = 72.0        # ...unless they have not submitted it after this many hours
 
 # Packages never to update. Each needs a reason; `*` matches any characters.
 # Use for packages whose publisher updates WinGet itself, packages you keep

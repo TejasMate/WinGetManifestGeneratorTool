@@ -356,18 +356,14 @@ pub fn is_update_pr(title: &str, package_id: &str, version: &str) -> bool {
         && !is_removal_pr(title, package_id, version)
 }
 
-/// Open or merged PRs in `target_repo` that already add this version.
-/// An error is returned when the search fails, so the caller can skip the
-/// package instead of treating a failure as "no PR".
-pub fn update_prs(
-    target_repo: &str,
-    package_id: &str,
-    version: &str,
-    token: Option<&str>,
-) -> anyhow::Result<Vec<PrHit>> {
-    let query = format!(r#"repo:{target_repo} is:pr "{package_id}" "{version}" in:title"#);
+/// Every PR in `target_repo` with the package identifier in its title,
+/// newest first (at most 100: plenty for the latest versions). An error is
+/// returned when the search fails, so callers can skip the package instead
+/// of treating a failure as "no PR".
+pub fn package_prs(target_repo: &str, package_id: &str, token: Option<&str>) -> anyhow::Result<Vec<PrHit>> {
+    let query = format!(r#"repo:{target_repo} is:pr "{package_id}" in:title"#);
     let url = format!(
-        "https://api.github.com/search/issues?q={}&per_page=100",
+        "https://api.github.com/search/issues?q={}&sort=created&order=desc&per_page=100",
         percent_encode(&query)
     );
     let mut last_error = None;
@@ -387,12 +383,9 @@ pub fn update_prs(
                     .get("items")
                     .and_then(|items| items.as_array())
                     .ok_or_else(|| anyhow::anyhow!("search answer has no items"))?;
-                return Ok(items
-                    .iter()
-                    .filter_map(hit_from_item)
-                    .filter(|hit| is_update_pr(&hit.title, package_id, version))
-                    .filter(|hit| hit.status() != "closed")
-                    .collect());
+                let mut hits: Vec<PrHit> = items.iter().filter_map(hit_from_item).collect();
+                hits.sort_by_key(|hit| std::cmp::Reverse(hit.number));
+                return Ok(hits);
             }
             Err(ureq::Error::Status(code, response)) if code == 403 || code == 429 => {
                 let wait = crate::komac::rate_limit_wait(&response);
@@ -407,6 +400,110 @@ pub fn update_prs(
         }
     }
     Err(last_error.unwrap_or_else(|| anyhow::anyhow!("search failed")))
+}
+
+/// Open or merged PRs that already add this version.
+pub fn update_prs(
+    target_repo: &str,
+    package_id: &str,
+    version: &str,
+    token: Option<&str>,
+) -> anyhow::Result<Vec<PrHit>> {
+    Ok(package_prs(target_repo, package_id, token)?
+        .into_iter()
+        .filter(|hit| is_update_pr(&hit.title, package_id, version))
+        .filter(|hit| hit.status() != "closed")
+        .collect())
+}
+
+/// A PR that adds or updates this package, any version (not a removal).
+pub fn is_update_pr_any_version(title: &str, package_id: &str) -> bool {
+    let lower = title.to_ascii_lowercase();
+    contains_id_token(&lower, &package_id.to_ascii_lowercase())
+        && lower.chars().any(|c| c.is_ascii_digit())
+        && !["remove", "removed", "removal", "delete", "deletion"]
+            .iter()
+            .any(|word| lower.contains(word))
+}
+
+/// What the package's PR history says about planning this version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum History {
+    /// Nothing against it.
+    Clear,
+    /// An open or merged PR already adds this version.
+    Duplicate(PrHit),
+    /// The last `count` merged updates all came from one other account
+    /// (the publisher's bot or a regular maintainer).
+    Maintained { author: String, count: usize },
+    /// Several of your own recent PRs for the package were closed unmerged.
+    YoursRejected { closed: usize, of: usize, latest: String },
+}
+
+/// Settings for [`judge_history`].
+pub struct HistoryRules<'a> {
+    pub my_login: Option<&'a str>,
+    /// How many latest merged updates by one account mean "maintained";
+    /// 0 turns the check off.
+    pub maintainer_prs: usize,
+    /// Plan anyway when the release is older than this and the maintainer
+    /// has not submitted it.
+    pub maintainer_grace_hours: f64,
+    pub release_age_hours: Option<f64>,
+}
+
+pub fn judge_history(hits: &[PrHit], package_id: &str, version: &str, rules: &HistoryRules) -> History {
+    if let Some(hit) = hits
+        .iter()
+        .find(|hit| is_update_pr(&hit.title, package_id, version) && hit.status() != "closed")
+    {
+        return History::Duplicate(hit.clone());
+    }
+    let mine = |hit: &&PrHit| {
+        rules
+            .my_login
+            .map(|login| hit.author.eq_ignore_ascii_case(login))
+            .unwrap_or(false)
+    };
+    let updates: Vec<&PrHit> = hits
+        .iter()
+        .filter(|hit| is_update_pr_any_version(&hit.title, package_id))
+        .collect();
+
+    // Your own recent PRs: closed without merge again and again.
+    let my_recent: Vec<&&PrHit> = updates.iter().filter(|hit| mine(hit)).take(3).collect();
+    let my_closed = my_recent.iter().filter(|hit| hit.status() == "closed").count();
+    if my_recent.len() >= 2 && my_closed >= 2 {
+        return History::YoursRejected {
+            closed: my_closed,
+            of: my_recent.len(),
+            latest: my_recent[0].url.clone(),
+        };
+    }
+
+    // Someone else keeps the package up to date.
+    if rules.maintainer_prs > 0 {
+        let merged: Vec<&&PrHit> = updates
+            .iter()
+            .filter(|hit| hit.status() == "merged")
+            .take(rules.maintainer_prs)
+            .collect();
+        let late = rules
+            .release_age_hours
+            .map(|age| age > rules.maintainer_grace_hours)
+            .unwrap_or(false);
+        if merged.len() == rules.maintainer_prs && !late {
+            let author = &merged[0].author;
+            let same = merged.iter().all(|hit| hit.author.eq_ignore_ascii_case(author));
+            if same && !author.is_empty() && !mine(merged[0]) {
+                return History::Maintained {
+                    author: author.clone(),
+                    count: merged.len(),
+                };
+            }
+        }
+    }
+    History::Clear
 }
 
 #[cfg(test)]
@@ -429,6 +526,63 @@ mod tests {
             "AAAInternetPublishing.WTFast",
             "5.6.3.0"
         ));
+    }
+
+    fn hit(number: u64, title: &str, state: &str, author: &str) -> PrHit {
+        PrHit {
+            number,
+            title: title.to_string(),
+            state: state.to_string(),
+            author: author.to_string(),
+            url: format!("https://github.com/microsoft/winget-pkgs/pull/{number}"),
+        }
+    }
+
+    #[test]
+    fn history_decides_duplicates_maintainers_and_rejections() {
+        let rules = HistoryRules {
+            my_login: Some("Me"),
+            maintainer_prs: 3,
+            maintainer_grace_hours: 72.0,
+            release_age_hours: Some(10.0),
+        };
+        let bot = vec![
+            hit(30, "New version: Foo.Bar version 1.3", "merged", "foo-bot"),
+            hit(20, "New version: Foo.Bar version 1.2", "merged", "foo-bot"),
+            hit(10, "New version: Foo.Bar version 1.1", "merged", "foo-bot"),
+        ];
+        assert_eq!(
+            judge_history(&bot, "Foo.Bar", "1.4", &rules),
+            History::Maintained { author: "foo-bot".into(), count: 3 }
+        );
+        // The bot is late: past the grace period, plan anyway.
+        let late = HistoryRules { release_age_hours: Some(100.0), ..rules };
+        assert_eq!(judge_history(&bot, "Foo.Bar", "1.4", &late), History::Clear);
+        // Mixed authors: nobody owns it.
+        let mut mixed = bot.clone();
+        mixed[1].author = "someone".into();
+        assert_eq!(judge_history(&mixed, "Foo.Bar", "1.4", &late), History::Clear);
+        // A PR for this version exists.
+        let mut open = bot.clone();
+        open.insert(0, hit(40, "New version: Foo.Bar version 1.4", "open", "x"));
+        assert!(matches!(judge_history(&open, "Foo.Bar", "1.4", &late), History::Duplicate(_)));
+        // Your own PRs keep getting closed.
+        let mine = vec![
+            hit(50, "New version: Foo.Bar version 1.3", "closed", "Me"),
+            hit(40, "New version: Foo.Bar version 1.2", "closed", "me"),
+            hit(30, "New version: Foo.Bar version 1.1", "merged", "Me"),
+        ];
+        assert!(matches!(
+            judge_history(&mine, "Foo.Bar", "1.4", &late),
+            History::YoursRejected { closed: 2, of: 3, .. }
+        ));
+        // Removal PRs by a bot do not make it a maintainer.
+        let removals = vec![
+            hit(3, "Automatic deletion of Foo.Bar 1.0", "merged", "wingetbot"),
+            hit(2, "Remove version: Foo.Bar version 0.9", "merged", "wingetbot"),
+            hit(1, "Remove version: Foo.Bar version 0.8", "merged", "wingetbot"),
+        ];
+        assert_eq!(judge_history(&removals, "Foo.Bar", "1.4", &rules), History::Clear);
     }
 
     #[test]

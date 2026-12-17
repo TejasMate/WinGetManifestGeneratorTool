@@ -8,6 +8,7 @@
 //! db = "data/upstream_state.db"
 //! token_env = "GITHUB_TOKEN"
 //! target_repo = "microsoft/winget-pkgs"
+//! my_login = "your-github-login"  # tells your PRs from others'; env WINGET_TOOL_MY_LOGIN wins
 //!
 //! [plan]
 //! rest_delay_ms = 750          # pause between GitHub REST calls
@@ -18,6 +19,8 @@
 //! file_check = true            # HEAD each new installer, compare size with the current one
 //! max_size_change = 4.0        # allowed size factor either way
 //! recheck_hours = 24.0         # reuse a saved result for the same package and tag
+//! maintainer_prs = 3           # last N merged updates by one other account: leave it to them
+//! maintainer_grace_hours = 72  # ...unless they have not submitted after this long
 //!
 //! [[skip]]                     # packages never to update; `*` matches anything
 //! id = "Example.Package.*"
@@ -42,6 +45,9 @@ pub struct Config {
     pub db: PathBuf,
     pub token_env: String,
     pub target_repo: String,
+    /// Your GitHub login (the account komac submits with). Used to tell
+    /// your PRs from others'. The WINGET_TOOL_MY_LOGIN variable wins.
+    pub my_login: Option<String>,
     pub plan: PlanConfig,
     pub apply: ApplyConfig,
     /// Packages never to update, each with the reason.
@@ -80,6 +86,14 @@ pub fn glob_matches(pattern: &str, text: &str) -> bool {
 }
 
 impl Config {
+    /// Your GitHub login: WINGET_TOOL_MY_LOGIN, else `my_login`.
+    pub fn my_login(&self) -> Option<String> {
+        std::env::var("WINGET_TOOL_MY_LOGIN")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| self.my_login.clone())
+    }
+
     /// The reason a package is on the skip list, if it is.
     pub fn skip_reason(&self, package_id: &str) -> Option<&str> {
         self.skip
@@ -105,6 +119,13 @@ pub struct PlanConfig {
     /// Reuse a saved plan result for the same package and tag for this many
     /// hours. Applies to both planned and skipped results.
     pub recheck_hours: f64,
+    /// When the last N merged updates of a package all came from one other
+    /// account (the publisher's bot or a maintainer), leave it to them.
+    /// 0 turns this off.
+    pub maintainer_prs: usize,
+    /// ...unless the release is older than this and they have not
+    /// submitted it yet.
+    pub maintainer_grace_hours: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -125,6 +146,7 @@ impl Default for Config {
             db: PathBuf::from("data/upstream_state.db"),
             token_env: "GITHUB_TOKEN".to_string(),
             target_repo: "microsoft/winget-pkgs".to_string(),
+            my_login: None,
             plan: PlanConfig::default(),
             apply: ApplyConfig::default(),
             skip: Vec::new(),
@@ -153,6 +175,8 @@ impl Default for PlanConfig {
             file_check: true,
             max_size_change: 4.0,
             recheck_hours: 24.0,
+            maintainer_prs: 3,
+            maintainer_grace_hours: 72.0,
         }
     }
 }
