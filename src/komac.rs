@@ -218,7 +218,6 @@ pub fn fetch_release(repo: &str, tag: &str, token: Option<&str>, delay: Duration
         .ok_or_else(|| anyhow!("no GitHub release for tag {tag} (tag without release?)"))
 }
 
-/// Build the plan. Returns the items and the candidates left out.
 /// Last identifier segments that name a pre-release channel package.
 const CHANNELS: [&str; 9] = [
     "unstable", "beta", "preview", "nightly", "dev", "insiders", "canary", "alpha", "next",
@@ -248,15 +247,91 @@ fn is_transient(reason: &str) -> bool {
         || reason.contains("timed out")
 }
 
-/// Build the plan. Returns the items and the candidates left out.
+/// A skip reason that cannot change while the tag stays the same: kept
+/// until a new tag appears, however old it is.
+fn is_final(reason: &str) -> bool {
+    [
+        "assets:",
+        "review:",
+        "tag filter:",
+        "merged PR already exists",
+        "new installer URL equals",
+        "release lookup failed: no GitHub release",
+        "release lookup failed: no GitLab release",
+        "release lookup failed: no release for",
+        "release lookup failed: no SourceForge files",
+    ]
+    .iter()
+    .any(|prefix| reason.starts_with(prefix))
+}
+
+/// Releases for many (repo, tag) pairs in a few GraphQL queries (40 per
+/// query), keyed `repo@tag`. Pairs whose release is not found are left out;
+/// the plan then falls back to the REST lookup for them.
+pub fn releases_batch(pairs: &[(String, String)], token: &str) -> HashMap<String, Release> {
+    let mut found = HashMap::new();
+    for chunk in pairs.chunks(40) {
+        let mut query = String::from("query{");
+        for (index, (repo, tag)) in chunk.iter().enumerate() {
+            let Some((owner, name)) = repo.split_once('/') else { continue };
+            let quote = |text: &str| serde_json::to_string(text).unwrap_or_default();
+            query.push_str(&format!(
+                "r{index}:repository(owner:{},name:{}){{release(tagName:{}){{isDraft isPrerelease publishedAt url releaseAssets(first:100){{nodes{{downloadUrl size}}}}}}}}",
+                quote(owner),
+                quote(name),
+                quote(tag)
+            ));
+        }
+        query.push('}');
+        let data = match crate::prcheck::graphql(&query, serde_json::Value::Null, token) {
+            Ok(data) => data,
+            Err(error) => {
+                eprintln!("  batched release lookup failed ({error}); using REST for these");
+                continue;
+            }
+        };
+        for (index, (repo, tag)) in chunk.iter().enumerate() {
+            let Some(node) = data.pointer(&format!("/r{index}/release")).filter(|n| !n.is_null()) else {
+                continue;
+            };
+            let mut release = Release {
+                prerelease: node.get("isPrerelease").and_then(|v| v.as_bool()).unwrap_or(false),
+                draft: node.get("isDraft").and_then(|v| v.as_bool()).unwrap_or(false),
+                published_at: node.get("publishedAt").and_then(|v| v.as_str()).map(str::to_string),
+                ..Release::default()
+            };
+            for asset in node
+                .pointer("/releaseAssets/nodes")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+            {
+                if let Some(url) = asset.get("downloadUrl").and_then(|v| v.as_str()) {
+                    let size = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                    // GraphQL lists uploaded assets only; the file check
+                    // still confirms each one is reachable.
+                    release.asset_info.insert(url.to_string(), (size, "uploaded".to_string()));
+                    release.assets.push(url.to_string());
+                }
+            }
+            found.insert(format!("{repo}@{tag}"), release);
+        }
+    }
+    found
+}
+
+/// Build the plan. Returns the items, the candidates left out, and the
+/// items planned for the first time in this run.
 ///
-/// With `cache`, a saved result for the same package and tag younger than
-/// `recheck_hours` is reused without network calls, so a scheduled run only
-/// checks new candidates. The plan still lists every current item.
+/// 1. Decide per candidate: skip list, a saved result (final skips are
+///    kept until a new tag; others for `recheck_hours`), deferred, or check.
+/// 2. Fetch the GitHub releases of the candidates to check in batches.
+/// 3. Check them in parallel (`plan.parallel`), with shared pacing.
+/// 4. Save the results and report in the input order.
 pub fn build_plan_with_options(
     candidates: &[Candidate],
     token: Option<&str>,
-    options: PlanOptions,
+    mut options: PlanOptions,
     cache: Option<&crate::state::State>,
 ) -> (Vec<PlanItem>, Vec<Skipped>, Vec<PlanItem>) {
     let run_started = crate::now_epoch();
@@ -266,13 +341,19 @@ pub fn build_plan_with_options(
     let max_checks = options.max_checks.unwrap_or(usize::MAX);
     let fresh_seconds = options.settings.recheck_hours * 3600.0;
     let total = candidates.len();
-    let (mut checked, mut reused, mut deferred) = (0usize, 0usize, 0usize);
+    let (mut reused, mut deferred) = (0usize, 0usize);
     // A stable package whose .Unstable/.Beta/... sibling gets the same
     // version is most likely being offered a pre-release.
     let channels = channel_targets(candidates);
-    // Check the most recently detected candidates first, so a fresh release
-    // is not stuck behind an old backlog when max_checks cuts a run short.
-    // Output keeps the input order.
+    let skip_row = |candidate: &Candidate, reason: String| Skipped {
+        package_id: candidate.package_id.clone(),
+        repo: candidate.repo.clone(),
+        tag: candidate.tag().to_string(),
+        reason,
+    };
+
+    // Most recently detected first, so a fresh release is not stuck behind
+    // an old backlog when max_checks cuts a run short.
     let mut order: Vec<usize> = (0..candidates.len()).collect();
     if let Some(state) = cache {
         let detected = state.emission_times();
@@ -288,32 +369,27 @@ pub fn build_plan_with_options(
         };
         order.sort_by_key(|index| std::cmp::Reverse(key(index)));
     }
+
+    // 1. Decide.
+    let mut to_check: Vec<usize> = Vec::new();
     for index in order {
         let candidate = &candidates[index];
-        if items.len() >= limit {
+        if items.len() + to_check.len() >= limit {
             break;
         }
         let tag = candidate.tag().to_string();
-        let skip = |reason: String| Skipped {
-            package_id: candidate.package_id.clone(),
-            repo: candidate.repo.clone(),
-            tag: tag.clone(),
-            reason,
-        };
-
-        // The skip list wins over everything, saved results included, so a
-        // new entry takes effect on the next run. Not saved: removing the
-        // entry brings the package back at once.
+        // The skip list wins over everything, saved results included. Not
+        // saved: removing the entry brings the package back at once.
         if let Some(reason) = crate::settings().skip_reason(&candidate.package_id) {
-            skipped.push((index, skip(format!("skip list: {reason}"))));
+            skipped.push((index, skip_row(candidate, format!("skip list: {reason}"))));
             continue;
         }
-
-        // Saved result from an earlier run.
         let saved = cache
             .filter(|_| options.resolve_urls && !options.force)
             .and_then(|state| state.plan_result(&candidate.package_id, &tag))
-            .filter(|(_, _, _, at)| crate::now_epoch() - at < fresh_seconds);
+            .filter(|(status, _, reason, at)| {
+                (status == "skipped" && is_final(reason)) || crate::now_epoch() - at < fresh_seconds
+            });
         if let Some((status, item_json, reason, _)) = saved {
             if status == "planned" {
                 if let Ok(item) = serde_json::from_str::<PlanItem>(&item_json) {
@@ -323,37 +399,97 @@ pub fn build_plan_with_options(
                 }
             } else {
                 reused += 1;
-                skipped.push((index, skip(reason)));
+                skipped.push((index, skip_row(candidate, reason)));
                 continue;
             }
         }
-
-        if options.resolve_urls && checked >= max_checks {
+        if options.resolve_urls && to_check.len() >= max_checks {
             deferred += 1;
-            skipped.push((index, skip("deferred: not checked yet (max-checks reached this run)".into())));
+            skipped.push((
+                index,
+                skip_row(candidate, "deferred: not checked yet (max-checks reached this run)".into()),
+            ));
             continue;
         }
-        if options.resolve_urls {
-            checked += 1;
+        to_check.push(index);
+    }
+
+    // 2. Batch the GitHub release lookups.
+    if options.resolve_urls {
+        if let Some(token) = token {
+            let pairs: Vec<(String, String)> = to_check
+                .iter()
+                .map(|index| &candidates[*index])
+                .filter(|candidate| candidate.repo.contains('/'))
+                .filter(|candidate| {
+                    !options
+                        .fixed_releases
+                        .contains_key(&format!("{}@{}", candidate.repo, candidate.tag()))
+                })
+                .map(|candidate| (candidate.repo.clone(), candidate.tag().to_string()))
+                .collect();
+            if !pairs.is_empty() {
+                let started = std::time::Instant::now();
+                let found = releases_batch(&pairs, token);
+                eprintln!(
+                    "plan: {} of {} GitHub releases fetched in batches in {:.1}s",
+                    found.len(),
+                    pairs.len(),
+                    started.elapsed().as_secs_f64()
+                );
+                options.fixed_releases.extend(found);
+            }
         }
-        let channel_clash = channels.contains(&(candidate.package_id.to_ascii_lowercase(), tag.clone()));
-        let result = if channel_clash {
-            Err(format!(
-                "review: a pre-release channel package ({}.<channel>) gets the same version {tag}; it is likely not a stable release",
-                candidate.package_id
-            ))
-        } else {
-            crate::candidate::check(candidate, token, &options)
-        };
+    }
+
+    // 3. Check in parallel.
+    let workers = options.settings.parallel.max(1);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(workers)
+        .build()
+        .expect("thread pool");
+    let options_ref = &options;
+    let channels_ref = &channels;
+    let results: Vec<(usize, Result<PlanItem, String>)> = pool.install(|| {
+        use rayon::prelude::*;
+        to_check
+            .par_iter()
+            .map(|&index| {
+                let candidate = &candidates[index];
+                let tag = candidate.tag().to_string();
+                let clash = channels_ref.contains(&(candidate.package_id.to_ascii_lowercase(), tag.clone()));
+                let result = if clash {
+                    Err(format!(
+                        "review: a pre-release channel package ({}.<channel>) gets the same version {tag}; it is likely not a stable release",
+                        candidate.package_id
+                    ))
+                } else {
+                    crate::candidate::check(candidate, token, options_ref)
+                };
+                match &result {
+                    Ok(item) => eprintln!(
+                        "[{}/{total}] ok   {} {} ({} URL)",
+                        index + 1,
+                        item.package_id,
+                        item.version,
+                        item.urls.len()
+                    ),
+                    Err(reason) => {
+                        eprintln!("[{}/{total}] skip {} {tag}: {reason}", index + 1, candidate.package_id)
+                    }
+                }
+                (index, result)
+            })
+            .collect()
+    });
+
+    // 4. Save and report.
+    let checked = results.len();
+    for (index, result) in results {
+        let candidate = &candidates[index];
+        let tag = candidate.tag().to_string();
         match result {
             Ok(item) => {
-                eprintln!(
-                    "[{}/{total}] ok   {} {} ({} URL)",
-                    index + 1,
-                    item.package_id,
-                    item.version,
-                    item.urls.len()
-                );
                 if let (Some(state), true) = (cache, options.resolve_urls) {
                     if let Ok(json) = serde_json::to_string(&item) {
                         let _ = state.save_plan_result(&candidate.package_id, &tag, "planned", &json, "");
@@ -362,19 +498,19 @@ pub fn build_plan_with_options(
                 items.push((index, item));
             }
             Err(reason) => {
-                eprintln!("[{}/{total}] skip {} {tag}: {reason}", index + 1, candidate.package_id);
                 if let (Some(state), true) = (cache, options.resolve_urls) {
                     if !is_transient(&reason) {
                         let _ = state.save_plan_result(&candidate.package_id, &tag, "skipped", "", &reason);
                     }
                 }
-                skipped.push((index, skip(reason)));
+                skipped.push((index, skip_row(candidate, reason)));
             }
         }
     }
-    eprintln!("plan: {checked} checked now, {reused} reused from earlier runs, {deferred} deferred to the next run");
+    eprintln!("plan: {checked} checked now ({workers} at a time), {reused} reused from earlier runs, {deferred} deferred to the next run");
     items.sort_by_key(|(index, _)| *index);
     skipped.sort_by_key(|(index, _)| *index);
+    items.truncate(limit);
     let items: Vec<PlanItem> = items.into_iter().map(|(_, item)| item).collect();
     let skipped: Vec<Skipped> = skipped.into_iter().map(|(_, row)| row).collect();
     // New since the last run: planned for the first time during this run.
@@ -446,6 +582,18 @@ mod tests {
             upstream_tag: tag.to_string(),
             vanity_url: false,
         }
+    }
+
+    #[test]
+    fn final_reasons_wait_for_a_new_tag() {
+        assert!(is_final("assets: matched 0 of 1 installers"));
+        assert!(is_final("review: version style differs"));
+        assert!(is_final("release lookup failed: no GitHub release for tag v1 (tag without release?)"));
+        // These can change with time: rechecked after recheck_hours.
+        assert!(!is_final("GitHub marks the release as a prerelease"));
+        assert!(!is_final("open PR already exists: https://x"));
+        assert!(!is_final("maintained by @bot: the last 3 updates were all theirs"));
+        assert!(!is_final("release is 2.0h old, younger than min_release_age_hours"));
     }
 
     #[test]

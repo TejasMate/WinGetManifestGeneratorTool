@@ -106,9 +106,14 @@ pub struct PlanOptions {
     pub extra_sources: HashMap<String, String>,
     /// Your GitHub login, to tell your PRs from others' in the history.
     pub my_login: Option<String>,
-    /// Saved releases by `repo@tag`, used instead of the network when
-    /// present (the offline pipeline test). Empty in normal runs.
+    /// Releases by `repo@tag`, used instead of a REST lookup when present:
+    /// filled by the batched GraphQL lookup, or saved data in tests.
     pub fixed_releases: HashMap<String, crate::komac::Release>,
+    /// Every open PR of the target repository, fetched once per run.
+    /// `None` when it could not be fetched (then each package is searched).
+    pub open_prs: Option<Vec<crate::prcheck::PrHit>>,
+    /// Shared pacing for parallel checks.
+    pub pacer: Pacer,
 }
 
 pub fn komac_command(
@@ -127,6 +132,37 @@ pub fn komac_command(
     }
     command.push_str(" --submit");
     command
+}
+
+/// Spaces out GitHub calls across parallel checks: each kind of call waits
+/// for its own turn, at least `gap` after the previous one.
+#[derive(Debug, Default)]
+pub struct Pacer {
+    rest: std::sync::Mutex<Option<std::time::Instant>>,
+    search: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+impl Pacer {
+    fn wait(slot: &std::sync::Mutex<Option<std::time::Instant>>, gap: Duration) {
+        let now = std::time::Instant::now();
+        let start = {
+            let mut next = slot.lock().unwrap();
+            let start = next.map(|at| at.max(now)).unwrap_or(now);
+            *next = Some(start + gap);
+            start
+        };
+        if start > now {
+            std::thread::sleep(start - now);
+        }
+    }
+
+    pub fn rest(&self, gap: Duration) {
+        Self::wait(&self.rest, gap);
+    }
+
+    pub fn search(&self, gap: Duration) {
+        Self::wait(&self.search, gap);
+    }
 }
 
 /// Check one candidate and, when it passes, build its plan item.
@@ -161,6 +197,13 @@ pub fn check(
     }
 
     let is_github = candidate.repo.contains('/');
+    // Duplicate check against the open-PR list first: it costs nothing and
+    // saves the release lookup for packages that already have a PR.
+    if let Some(open) = &options.open_prs {
+        if let Some(hit) = crate::prcheck::open_duplicate(open, &candidate.package_id, &version) {
+            return Err(format!("open PR already exists: {}", hit.url));
+        }
+    }
     let Some((current_version, installers)) =
         options.current.get(&candidate.package_id.to_ascii_lowercase())
     else {
@@ -171,11 +214,11 @@ pub fn check(
     }
 
     let delay = Duration::from_millis(options.settings.rest_delay_ms);
-    std::thread::sleep(delay);
     let fixed = options.fixed_releases.get(&format!("{}@{tag}", candidate.repo)).cloned();
     let release = if let Some(release) = fixed {
         Ok(release)
     } else if is_github {
+        options.pacer.rest(delay);
         crate::komac::fetch_release(&candidate.repo, &tag, token, delay)
     } else {
         let source = options
@@ -252,7 +295,7 @@ pub fn check(
     let release_notes_url = if is_github { None } else { release.page_url.clone() };
     let mut pr_checked_at = None;
     if options.settings.pr_check {
-        std::thread::sleep(Duration::from_millis(options.settings.search_delay_ms));
+        options.pacer.search(Duration::from_millis(options.settings.search_delay_ms));
         // One search gives the package's whole PR history: a PR for this
         // version, someone else keeping the package updated, or your own
         // PRs being closed again and again.

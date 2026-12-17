@@ -160,6 +160,8 @@ fn offline_pipeline_from_manifests_to_plan() {
             extra_sources: HashMap::new(),
             my_login: None,
             fixed_releases: fixed,
+            open_prs: Some(Vec::new()),
+            pacer: Default::default(),
         },
         Some(&state),
     );

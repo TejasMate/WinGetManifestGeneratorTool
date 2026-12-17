@@ -18,6 +18,7 @@ max_size_change = 4.0                # allowed size factor either way (quarter t
 recheck_hours = 24.0                 # reuse a saved plan result for the same package and tag
 maintainer_prs = 3                   # last N merged updates all by one other account: leave it to them
 maintainer_grace_hours = 72.0        # ...unless they have not submitted it after this many hours
+parallel = 4                         # candidates checked at the same time (GitHub calls stay paced)
 
 # Packages never to update. Each needs a reason; `*` matches any characters.
 # Use for packages whose publisher updates WinGet itself, packages you keep

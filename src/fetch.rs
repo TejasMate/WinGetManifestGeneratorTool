@@ -22,6 +22,8 @@ pub struct FetchOutcome {
     /// Every tag seen this run (feed entries or git tags). Empty when the
     /// feed answered 304 or the fetch failed; the stored list is kept then.
     pub versions: Vec<String>,
+    /// Date of the newest release in the feed (epoch seconds), when read.
+    pub latest_epoch: Option<f64>,
 }
 
 impl FetchOutcome {
@@ -40,6 +42,7 @@ impl FetchOutcome {
             error: None,
             checked_at: crate::now_iso(),
             versions: Vec::new(),
+            latest_epoch: None,
         }
     }
 }
@@ -99,10 +102,27 @@ pub fn parse_atom_versions(xml: &str) -> Vec<String> {
 
 /// Diagnostics helper for `winget-tool probe`.
 pub fn probe_atom(repo: &str) -> (AtomStatus, Vec<String>, Option<String>) {
-    fetch_atom(repo, None)
+    let (status, versions, etag, _latest) = fetch_atom(repo, None);
+    (status, versions, etag)
 }
 
-fn fetch_atom(repo: &str, etag: Option<&str>) -> (AtomStatus, Vec<String>, Option<String>) {
+/// Newest `<updated>` time among the feed entries, as epoch seconds.
+pub fn parse_atom_latest(xml: &str) -> Option<f64> {
+    let re = Regex::new(r"(?s)<entry>.*?<updated>([^<]+)</updated>").ok()?;
+    re.captures_iter(xml)
+        .filter_map(|captures| {
+            let text = captures[1].trim();
+            let text = text.get(..19).unwrap_or(text);
+            chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S")
+                .ok()
+                .map(|time| time.and_utc().timestamp() as f64)
+        })
+        .reduce(f64::max)
+}
+
+type AtomResult = (AtomStatus, Vec<String>, Option<String>, Option<f64>);
+
+fn fetch_atom(repo: &str, etag: Option<&str>) -> AtomResult {
     let url = format!("https://github.com/{repo}/releases.atom");
     let mut last_error = String::new();
 
@@ -123,10 +143,10 @@ fn fetch_atom(repo: &str, etag: Option<&str>) -> (AtomStatus, Vec<String>, Optio
                 // ureq only maps 4xx/5xx to Err, so a 304 arrives here as an
                 // empty 200-like response and must be detected by status.
                 if response.status() == 304 {
-                    return (AtomStatus::NotModified, Vec::new(), None);
+                    return (AtomStatus::NotModified, Vec::new(), None, None);
                 }
                 if response.status() == 404 {
-                    return (AtomStatus::Missing, Vec::new(), None);
+                    return (AtomStatus::Missing, Vec::new(), None, None);
                 }
                 let new_etag = response.header("ETag").map(|value| value.to_string());
                 let body = response.into_string().unwrap_or_default();
@@ -137,10 +157,10 @@ fn fetch_atom(repo: &str, etag: Option<&str>) -> (AtomStatus, Vec<String>, Optio
                         body.chars().take(60).collect::<String>()
                     );
                 }
-                return (AtomStatus::Ok, parse_atom_versions(&body), new_etag);
+                return (AtomStatus::Ok, parse_atom_versions(&body), new_etag, parse_atom_latest(&body));
             }
-            Err(ureq::Error::Status(304, _)) => return (AtomStatus::NotModified, Vec::new(), None),
-            Err(ureq::Error::Status(404, _)) => return (AtomStatus::Missing, Vec::new(), None),
+            Err(ureq::Error::Status(304, _)) => return (AtomStatus::NotModified, Vec::new(), None, None),
+            Err(ureq::Error::Status(404, _)) => return (AtomStatus::Missing, Vec::new(), None, None),
             Err(error) => {
                 last_error = error.to_string();
                 std::thread::sleep(Duration::from_millis(500 * u64::from(attempt + 1)));
@@ -148,7 +168,7 @@ fn fetch_atom(repo: &str, etag: Option<&str>) -> (AtomStatus, Vec<String>, Optio
         }
     }
 
-    (AtomStatus::Failed(last_error), Vec::new(), None)
+    (AtomStatus::Failed(last_error), Vec::new(), None, None)
 }
 
 pub fn fetch_tags(repo: &str) -> (Vec<String>, Option<String>) {
@@ -219,7 +239,7 @@ pub fn fetch_repo(
         return outcome;
     }
 
-    let (mut status, mut versions, mut new_etag) = fetch_atom(repo, etag);
+    let (mut status, mut versions, mut new_etag, mut latest) = fetch_atom(repo, etag);
     if status == AtomStatus::NotModified {
         if let Some(cached) = cached_upstream {
             outcome.upstream = Some(cached.to_string());
@@ -232,6 +252,7 @@ pub fn fetch_repo(
         status = revalidated.0;
         versions = revalidated.1;
         new_etag = revalidated.2;
+        latest = revalidated.3;
         if status == AtomStatus::NotModified {
             outcome.source = "atom-cached".to_string();
             outcome.etag = etag.map(str::to_string);
@@ -245,6 +266,7 @@ pub fn fetch_repo(
         outcome.etag = new_etag;
         outcome.digest = Some(digest_of(&versions));
         outcome.versions = versions;
+        outcome.latest_epoch = latest;
         return outcome;
     }
 
@@ -291,6 +313,30 @@ pub fn permanent_state(error: &str, feed_missing: bool) -> Option<&'static str> 
     } else {
         None
     }
+}
+
+/// How long to wait before checking a repository again, in seconds.
+///
+/// Repositories that released recently are checked every `ttl_hours`;
+/// quieter ones less often (two times after 30 days without a release,
+/// fourteen times after 180 days: 12 h, 24 h, 7 days by default). Each
+/// repository also gets a fixed offset of up to 25% either way from its
+/// name, so rechecks spread over runs instead of all coming due together.
+pub fn recheck_seconds(repo: &str, latest_epoch: Option<f64>, ttl_hours: f64, now: f64) -> f64 {
+    const DAY: f64 = 24.0 * 3600.0;
+    let factor = match latest_epoch {
+        Some(latest) if now - latest > 180.0 * DAY => 14.0,
+        Some(latest) if now - latest > 30.0 * DAY => 2.0,
+        _ => 1.0,
+    };
+    ttl_hours * 3600.0 * factor * spread(repo)
+}
+
+/// A fixed factor between 0.75 and 1.25 from the repository name.
+fn spread(repo: &str) -> f64 {
+    let digest = Sha256::digest(repo.to_ascii_lowercase().as_bytes());
+    let value = u16::from_be_bytes([digest[0], digest[1]]) as f64 / u16::MAX as f64;
+    0.75 + 0.5 * value
 }
 
 /// True for the lasting states set by [`permanent_state`].
@@ -413,6 +459,31 @@ where
 #[cfg(test)]
 mod state_tests {
     use super::*;
+
+    #[test]
+    fn quiet_repositories_are_checked_less_often() {
+        let now = 1_000_000_000.0;
+        let day = 86_400.0;
+        let hours = |seconds: f64| seconds / 3600.0;
+        let base = recheck_seconds("a/b", Some(now - 5.0 * day), 12.0, now);
+        assert!((9.0..=15.0).contains(&hours(base)), "{}", hours(base));
+        let monthly = recheck_seconds("a/b", Some(now - 60.0 * day), 12.0, now);
+        assert!((hours(monthly) / hours(base) - 2.0).abs() < 1e-9);
+        let quiet = recheck_seconds("a/b", Some(now - 400.0 * day), 12.0, now);
+        assert!((hours(quiet) / hours(base) - 14.0).abs() < 1e-9);
+        // Unknown date: the base interval.
+        assert_eq!(recheck_seconds("a/b", None, 12.0, now), base);
+        // Different repositories get different offsets, within 25%.
+        let spreads: Vec<f64> = ["a/b", "c/d", "e/f", "g/h"].iter().map(|r| spread(r)).collect();
+        assert!(spreads.iter().all(|s| (0.75..=1.25).contains(s)));
+        assert!(spreads.windows(2).any(|w| (w[0] - w[1]).abs() > 0.01));
+    }
+
+    #[test]
+    fn newest_feed_date() {
+        let xml = "<feed><entry><updated>2026-12-01T10:00:00Z</updated></entry><entry><updated>2026-11-01T10:00:00Z</updated></entry></feed>";
+        assert_eq!(parse_atom_latest(xml), Some(1_796_119_200.0)); // 2026-12-01 10:00 UTC
+    }
 
     #[test]
     fn lasting_states_are_not_failures() {

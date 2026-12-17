@@ -21,6 +21,7 @@
 //! recheck_hours = 24.0         # reuse a saved result for the same package and tag
 //! maintainer_prs = 3           # last N merged updates by one other account: leave it to them
 //! maintainer_grace_hours = 72  # ...unless they have not submitted after this long
+//! parallel = 4                 # candidates checked at the same time
 //!
 //! [[skip]]                     # packages never to update; `*` matches anything
 //! id = "Example.Package.*"
@@ -126,6 +127,9 @@ pub struct PlanConfig {
     /// ...unless the release is older than this and they have not
     /// submitted it yet.
     pub maintainer_grace_hours: f64,
+    /// Candidates checked at the same time. GitHub calls stay spaced by
+    /// rest_delay_ms and search_delay_ms however many run at once.
+    pub parallel: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -177,6 +181,7 @@ impl Default for PlanConfig {
             recheck_hours: 24.0,
             maintainer_prs: 3,
             maintainer_grace_hours: 72.0,
+            parallel: 4,
         }
     }
 }

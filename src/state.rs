@@ -99,6 +99,8 @@ pub struct RepoState {
     /// Source of the last fetch: `atom`, `tags`, ..., or the lasting
     /// states `missing` (repository gone) and `empty` (no releases/tags).
     pub source: String,
+    /// Date of the newest release (epoch seconds), when known.
+    pub latest_epoch: Option<f64>,
     /// All tags from the last successful fetch. Empty for rows saved before
     /// tag lists were kept; callers then fall back to `upstream`.
     pub versions: Vec<String>,
@@ -220,6 +222,7 @@ impl State {
             let _ = connection.execute("ALTER TABLE package_index ADD COLUMN extra_source TEXT", []);
             let _ = connection.execute("ALTER TABLE plan_results ADD COLUMN first_planned_epoch REAL", []);
             let _ = connection.execute("ALTER TABLE apply_results ADD COLUMN pr_state TEXT", []);
+            let _ = connection.execute("ALTER TABLE repos ADD COLUMN latest_epoch REAL", []);
             let _ = connection.execute("ALTER TABLE apply_results ADD COLUMN pr_labels TEXT", []);
             let _ = connection.execute("ALTER TABLE apply_results ADD COLUMN pr_checked_at TEXT", []);
             // Parsed entries in file_cache depend on the parser; drop them
@@ -398,7 +401,7 @@ impl State {
     pub fn repo_state(&self) -> Result<HashMap<String, RepoState>> {
         let mut statement = self
             .connection
-            .prepare("SELECT repo, upstream, etag, checked_epoch, COALESCE(source, '') FROM repos")?;
+            .prepare("SELECT repo, upstream, etag, checked_epoch, COALESCE(source, ''), latest_epoch FROM repos")?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -407,6 +410,7 @@ impl State {
                     etag: row.get(2)?,
                     checked_epoch: row.get::<_, Option<f64>>(3)?.unwrap_or(0.0),
                     source: row.get(4)?,
+                    latest_epoch: row.get(5)?,
                     versions: Vec::new(),
                 },
             ))
@@ -451,12 +455,13 @@ impl State {
 
     pub fn record(&self, outcome: &FetchOutcome) -> Result<()> {
         self.connection.execute(
-            "INSERT INTO repos (repo, upstream, source, etag, digest, error, checked_at, checked_epoch) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+            "INSERT INTO repos (repo, upstream, source, etag, digest, error, checked_at, checked_epoch, latest_epoch) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
              ON CONFLICT(repo) DO UPDATE SET \
                 upstream=COALESCE(excluded.upstream, repos.upstream), source=excluded.source, \
                 etag=COALESCE(excluded.etag, repos.etag), digest=COALESCE(excluded.digest, repos.digest), \
                 error=excluded.error, checked_at=excluded.checked_at, \
+                latest_epoch=COALESCE(excluded.latest_epoch, repos.latest_epoch), \
                 checked_epoch=CASE WHEN excluded.upstream IS NULL AND excluded.error IS NOT NULL \
                     AND excluded.source NOT IN ('missing', 'empty') \
                     THEN repos.checked_epoch ELSE excluded.checked_epoch END",
@@ -468,7 +473,8 @@ impl State {
                 outcome.digest,
                 outcome.error,
                 outcome.checked_at,
-                crate::now_epoch()
+                crate::now_epoch(),
+                outcome.latest_epoch
             ],
         )?;
         if !outcome.versions.is_empty() {

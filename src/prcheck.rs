@@ -402,6 +402,85 @@ pub fn package_prs(target_repo: &str, package_id: &str, token: Option<&str>) -> 
     Err(last_error.unwrap_or_else(|| anyhow::anyhow!("search failed")))
 }
 
+/// POST one GraphQL query; returns the `data` object. Needs a token.
+pub fn graphql(query: &str, variables: serde_json::Value, token: &str) -> anyhow::Result<serde_json::Value> {
+    let mut last_error = None;
+    for attempt in 0..3u32 {
+        let result = ureq::post("https://api.github.com/graphql")
+            .set("User-Agent", USER_AGENT)
+            .set("Authorization", &format!("Bearer {token}"))
+            .timeout(Duration::from_secs(60))
+            .send_json(serde_json::json!({ "query": query, "variables": variables }));
+        match result {
+            Ok(response) => {
+                let value: serde_json::Value = response.into_json()?;
+                if let Some(errors) = value.get("errors").filter(|e| !e.is_null()) {
+                    // Partial data (for example one missing repository) is
+                    // still useful; only a missing `data` is a failure.
+                    if value.get("data").map(|d| d.is_null()).unwrap_or(true) {
+                        anyhow::bail!("GraphQL error: {errors}");
+                    }
+                }
+                return Ok(value.get("data").cloned().unwrap_or_default());
+            }
+            Err(ureq::Error::Status(code, response)) if code == 403 || code == 429 || code >= 500 => {
+                let wait = crate::komac::rate_limit_wait(&response).min(120);
+                eprintln!("  GraphQL {code}, waiting {wait}s");
+                std::thread::sleep(Duration::from_secs(wait));
+                last_error = Some(anyhow::anyhow!("GraphQL HTTP {code}"));
+            }
+            Err(error) => {
+                last_error = Some(anyhow::anyhow!("{error}"));
+                std::thread::sleep(Duration::from_secs(2 * u64::from(attempt + 1)));
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("GraphQL failed")))
+}
+
+/// Every open PR of `target_repo` (title, author, link), fetched once per
+/// run with GraphQL, 100 per page. Duplicates are then found locally instead
+/// of with one search per package. Merged PRs need no list: a fresh
+/// winget-pkgs clone already contains their manifests.
+pub fn open_prs(target_repo: &str, token: &str) -> anyhow::Result<Vec<PrHit>> {
+    let (owner, name) = target_repo
+        .split_once('/')
+        .ok_or_else(|| anyhow::anyhow!("target_repo must be owner/name"))?;
+    let query = "query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:100,after:$after){nodes{number title url author{login}}pageInfo{hasNextPage endCursor}}}}";
+    let mut hits = Vec::new();
+    let mut after = serde_json::Value::Null;
+    loop {
+        let data = graphql(
+            query,
+            serde_json::json!({ "owner": owner, "name": name, "after": after }),
+            token,
+        )?;
+        let page = data
+            .pointer("/repository/pullRequests")
+            .ok_or_else(|| anyhow::anyhow!("no pullRequests in answer"))?;
+        for node in page.get("nodes").and_then(|n| n.as_array()).into_iter().flatten() {
+            hits.push(PrHit {
+                number: node.get("number").and_then(|v| v.as_u64()).unwrap_or(0),
+                title: node.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                state: "open".to_string(),
+                author: node.pointer("/author/login").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                url: node.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            });
+        }
+        let more = page.pointer("/pageInfo/hasNextPage").and_then(|v| v.as_bool()).unwrap_or(false);
+        if !more {
+            break;
+        }
+        after = page.pointer("/pageInfo/endCursor").cloned().unwrap_or_default();
+    }
+    Ok(hits)
+}
+
+/// An open PR (from [`open_prs`]) that already adds this version.
+pub fn open_duplicate<'a>(open: &'a [PrHit], package_id: &str, version: &str) -> Option<&'a PrHit> {
+    open.iter().find(|hit| is_update_pr(&hit.title, package_id, version))
+}
+
 /// Open or merged PRs that already add this version.
 pub fn update_prs(
     target_repo: &str,
@@ -583,6 +662,17 @@ mod tests {
             hit(1, "Remove version: Foo.Bar version 0.8", "merged", "wingetbot"),
         ];
         assert_eq!(judge_history(&removals, "Foo.Bar", "1.4", &rules), History::Clear);
+    }
+
+    #[test]
+    fn open_list_finds_duplicates_locally() {
+        let open = vec![
+            hit(9, "New version: Foo.Bar version 1.4", "open", "x"),
+            hit(8, "New version: Foo.BarBaz version 1.4", "open", "y"),
+        ];
+        assert_eq!(open_duplicate(&open, "Foo.Bar", "1.4").map(|h| h.number), Some(9));
+        assert!(open_duplicate(&open, "Foo.Bar", "1.5").is_none());
+        assert!(open_duplicate(&open, "Foo.Baz", "1.4").is_none());
     }
 
     #[test]

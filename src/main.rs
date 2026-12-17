@@ -1111,8 +1111,13 @@ fn cmd_sweep(args: SweepArgs) -> Result<()> {
                 continue;
             }
         }
+        // Recently released repos every TTL, quiet ones less often, each
+        // with a fixed offset so rechecks spread over runs.
         let fresh = entry
-            .map(|value| (now - value.checked_epoch) < ttl_hours * 3600.0)
+            .map(|value| {
+                now - value.checked_epoch
+                    < fetch::recheck_seconds(repo, value.latest_epoch, ttl_hours, now)
+            })
             .unwrap_or(false);
         let has_upstream = entry.and_then(|value| value.upstream.as_ref()).is_some();
         // Rows saved before tag lists were kept have no list. Fetch them
@@ -1121,7 +1126,13 @@ fn cmd_sweep(args: SweepArgs) -> Result<()> {
         if fresh && has_upstream && has_tags && !force {
             continue;
         }
-        let etag = if has_tags {
+        // Without a tag list or a release date on record, fetch the full
+        // feed once (a 304 answer has no body to read them from).
+        let has_date = entry.map(|value| value.latest_epoch.is_some()).unwrap_or(false);
+        let feed_repo = entry
+            .map(|value| value.source.starts_with("atom"))
+            .unwrap_or(false);
+        let etag = if has_tags && (has_date || !feed_repo) {
             entry.and_then(|value| value.etag.clone())
         } else {
             None
@@ -1775,6 +1786,28 @@ fn main() -> Result<()> {
                     .collect(),
                 None => HashMap::new(),
             };
+            // All open PRs once per run, for local duplicate checks.
+            let open_prs = match (&token, urls && config.plan.pr_check && !no_pr_check) {
+                (Some(token), true) => {
+                    let started = std::time::Instant::now();
+                    match prcheck::open_prs(&config.target_repo, token) {
+                        Ok(list) => {
+                            eprintln!(
+                                "plan: {} open PRs in {} fetched in {:.1}s",
+                                list.len(),
+                                config.target_repo,
+                                started.elapsed().as_secs_f64()
+                            );
+                            Some(list)
+                        }
+                        Err(error) => {
+                            eprintln!("warning: open PR list failed ({error}); searching per package");
+                            None
+                        }
+                    }
+                }
+                _ => None,
+            };
             let mut plan_settings = config.plan.clone();
             plan_settings.allow_prerelease |= allow_prerelease;
             plan_settings.pr_check &= !no_pr_check;
@@ -1797,6 +1830,8 @@ fn main() -> Result<()> {
                     extra_sources,
                     my_login: config.my_login(),
                     fixed_releases: HashMap::new(),
+                    open_prs,
+                    pacer: Default::default(),
                 },
                 cache.as_ref(),
             );
