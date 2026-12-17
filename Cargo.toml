@@ -8,7 +8,7 @@ description = "Zero-quota upstream version fetcher and WinGet manifest planner"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 regex = "1"
-walkdir = "2"
+walkdir = "3"
 jwalk = "0.8"
 rayon = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
