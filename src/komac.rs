@@ -1,0 +1,271 @@
+//! Stage 5: turn upstream candidates into komac commands.
+//!
+//! Only this stage spends REST quota (one release lookup per candidate, not per
+//! repository), because komac needs the real asset URLs. Everything before it
+//! is unmetered.
+
+use anyhow::{anyhow, Context, Result};
+use serde::{Deserialize, Serialize};
+pub use crate::candidate::{CurrentManifest, PlanOptions};
+use std::path::Path;
+use std::time::Duration;
+
+const USER_AGENT: &str = "winget-tool/0.1 (+komac planner)";
+const ACCEPT: &str = "application/vnd.github+json";
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Candidate {
+    #[serde(rename = "PackageIdentifier")]
+    pub package_id: String,
+    #[serde(rename = "GitHubRepo")]
+    pub repo: String,
+    #[serde(rename = "WinGetVersion")]
+    pub winget_version: String,
+    #[serde(rename = "UpstreamVersion")]
+    pub upstream_version: String,
+    /// Raw upstream tag. Missing in CSVs written before tags were kept;
+    /// `UpstreamVersion` then holds the raw tag.
+    #[serde(rename = "UpstreamTag", default)]
+    pub upstream_tag: String,
+    #[serde(rename = "VanityUrl", default)]
+    pub vanity_url: bool,
+}
+
+impl Candidate {
+    pub fn tag(&self) -> &str {
+        if self.upstream_tag.is_empty() {
+            &self.upstream_version
+        } else {
+            &self.upstream_tag
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanItem {
+    pub package_id: String,
+    pub repo: String,
+    pub version: String,
+    #[serde(default)]
+    pub tag: String,
+    pub urls: Vec<String>,
+    pub command: String,
+    #[serde(default)]
+    pub vanity_url: bool,
+    #[serde(default)]
+    pub published_at: Option<String>,
+    /// Which checks passed in the shared candidate step. `None` (or an
+    /// incomplete record) means unchecked: `apply` refuses the item.
+    #[serde(default)]
+    pub checks: Option<crate::candidate::Checks>,
+}
+
+/// A candidate the plan left out, and why.
+#[derive(Debug, Clone, Serialize)]
+pub struct Skipped {
+    pub package_id: String,
+    pub repo: String,
+    pub tag: String,
+    pub reason: String,
+}
+
+pub fn read_candidates(path: &Path) -> Result<Vec<Candidate>> {
+    let mut reader =
+        csv::Reader::from_path(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut candidates = Vec::new();
+    for row in reader.deserialize() {
+        candidates.push(row?);
+    }
+    Ok(candidates)
+}
+
+/// Seconds to wait after a 403/429. Primary limit: until
+/// `x-ratelimit-reset` (capped at 15 minutes). Secondary limit:
+/// `Retry-After`, else 60 seconds.
+pub fn rate_limit_wait(response: &ureq::Response) -> u64 {
+    if response.header("x-ratelimit-remaining") == Some("0") {
+        if let Some(reset) = response
+            .header("x-ratelimit-reset")
+            .and_then(|value| value.parse::<f64>().ok())
+        {
+            let wait = (reset - crate::now_epoch()).ceil().max(1.0) as u64 + 1;
+            return wait.min(900);
+        }
+    }
+    response
+        .header("Retry-After")
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(60)
+        .min(900)
+}
+
+enum JsonError {
+    NotFound,
+    Other(anyhow::Error),
+}
+
+fn get_json(url: &str, token: Option<&str>) -> std::result::Result<serde_json::Value, JsonError> {
+    let mut last = anyhow!("no attempt made");
+    for attempt in 0..3u32 {
+        let mut request = ureq::get(url)
+            .set("User-Agent", USER_AGENT)
+            .set("Accept", ACCEPT)
+            .timeout(Duration::from_secs(30));
+        if let Some(token) = token {
+            request = request.set("Authorization", &format!("Bearer {token}"));
+        }
+        match request.call() {
+            Ok(response) => {
+                return response
+                    .into_json::<serde_json::Value>()
+                    .context("parsing GitHub response")
+                    .map_err(JsonError::Other);
+            }
+            Err(ureq::Error::Status(404, _)) => return Err(JsonError::NotFound),
+            Err(ureq::Error::Status(code, response)) if code == 403 || code == 429 => {
+                let wait = rate_limit_wait(&response);
+                eprintln!("  rate limited ({code}), sleeping {wait}s");
+                std::thread::sleep(Duration::from_secs(wait));
+                last = anyhow!("rate limited ({code}): {url}");
+            }
+            Err(error) => {
+                last = anyhow!("{error}");
+                std::thread::sleep(Duration::from_millis(1000 * u64::from(attempt + 1)));
+            }
+        }
+    }
+    Err(JsonError::Other(last))
+}
+
+/// What the plan needs from one GitHub release.
+#[derive(Debug, Clone, Default)]
+pub struct Release {
+    pub assets: Vec<String>,
+    pub prerelease: bool,
+    pub draft: bool,
+    pub published_at: Option<String>,
+}
+
+fn release_from(value: &serde_json::Value) -> Release {
+    let assets = value
+        .get("assets")
+        .and_then(|assets| assets.as_array())
+        .map(|assets| {
+            assets
+                .iter()
+                .filter_map(|asset| asset.get("browser_download_url")?.as_str())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    Release {
+        assets,
+        prerelease: value.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false),
+        draft: value.get("draft").and_then(|v| v.as_bool()).unwrap_or(false),
+        published_at: value
+            .get("published_at")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+    }
+}
+
+/// Look up one release by tag. Falls back to the recent release list when
+/// the tag endpoint 404s (tags containing `/` or renamed tags).
+pub fn fetch_release(repo: &str, tag: &str, token: Option<&str>, delay: Duration) -> Result<Release> {
+    let encoded = tag.replace('%', "%25").replace('/', "%2F").replace('+', "%2B");
+    let direct = format!("https://api.github.com/repos/{repo}/releases/tags/{encoded}");
+    match get_json(&direct, token) {
+        Ok(release) => return Ok(release_from(&release)),
+        Err(JsonError::NotFound) => {}
+        Err(JsonError::Other(error)) => return Err(error),
+    }
+    std::thread::sleep(delay);
+    let list = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
+    let releases = match get_json(&list, token) {
+        Ok(value) => value,
+        Err(JsonError::NotFound) => return Err(anyhow!("repository not found")),
+        Err(JsonError::Other(error)) => return Err(error),
+    };
+    releases
+        .as_array()
+        .and_then(|releases| {
+            releases
+                .iter()
+                .find(|release| release.get("tag_name").and_then(|t| t.as_str()) == Some(tag))
+        })
+        .map(release_from)
+        .ok_or_else(|| anyhow!("no GitHub release for tag {tag} (tag without release?)"))
+}
+
+/// Build the plan. Returns the items and the candidates left out.
+pub fn build_plan_with_options(
+    candidates: &[Candidate],
+    token: Option<&str>,
+    options: PlanOptions,
+) -> (Vec<PlanItem>, Vec<Skipped>) {
+    let mut items = Vec::new();
+    let mut skipped = Vec::new();
+    let limit = options.limit.unwrap_or(usize::MAX);
+    let total = candidates.len();
+    for (index, candidate) in candidates.iter().enumerate() {
+        if items.len() >= limit {
+            break;
+        }
+        match crate::candidate::check(candidate, token, &options) {
+            Ok(item) => {
+                eprintln!(
+                    "[{}/{total}] ok   {} {} ({} URL)",
+                    index + 1,
+                    item.package_id,
+                    item.version,
+                    item.urls.len()
+                );
+                items.push(item);
+            }
+            Err(reason) => {
+                eprintln!(
+                    "[{}/{total}] skip {} {}: {reason}",
+                    index + 1,
+                    candidate.package_id,
+                    candidate.tag()
+                );
+                skipped.push(Skipped {
+                    package_id: candidate.package_id.clone(),
+                    repo: candidate.repo.clone(),
+                    tag: candidate.tag().to_string(),
+                    reason,
+                });
+            }
+        }
+    }
+    (items, skipped)
+}
+
+pub fn write_skipped(skipped: &[Skipped], out_dir: &Path) -> Result<std::path::PathBuf> {
+    std::fs::create_dir_all(out_dir)?;
+    let path = out_dir.join("komac_skipped.csv");
+    let mut writer = csv::Writer::from_path(&path)?;
+    for row in skipped {
+        writer.serialize(row)?;
+    }
+    writer.flush()?;
+    Ok(path)
+}
+
+pub fn write_plan(
+    items: &[PlanItem],
+    out_dir: &Path,
+) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
+    std::fs::create_dir_all(out_dir)?;
+    let json_path = out_dir.join("komac_plan.json");
+    let text_path = out_dir.join("komac_plan.txt");
+    std::fs::write(&json_path, serde_json::to_string_pretty(items)?)?;
+    let body = items
+        .iter()
+        .map(|item| item.command.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&text_path, format!("{body}\n"))?;
+    Ok((json_path, text_path))
+}

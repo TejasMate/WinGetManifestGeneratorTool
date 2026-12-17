@@ -1,0 +1,247 @@
+//! `debug-csv`: one wide CSV with every WinGet package, for debugging.
+//!
+//! Rows are never dropped. Each stage only adds columns: the index gives
+//! the source and repository, the sweep gives tags and the upstream
+//! version, the tag filter gives a verdict, and a plan (when its files are
+//! present) gives the final status. `Stage` says how far a package got and
+//! `Reason` says why it stopped there.
+//!
+//! No network: everything comes from the database written by the last
+//! `index`/`sweep` run and from `komac_plan.json` / `komac_skipped.csv`.
+
+use crate::index::PackageRef;
+use crate::state::State;
+use crate::tagpick;
+use crate::version::{is_newer, max_version};
+use anyhow::Result;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+pub const HEADER: [&str; 20] = [
+    "PackageIdentifier",
+    "WinGetVersion",
+    "SourceType",
+    "GitHubRepo",
+    "ExtraSourceUrl",
+    "PackagesInRepo",
+    "FetchSource",
+    "FetchError",
+    "CheckedAt",
+    "TagsKnown",
+    "UpstreamLatestRaw",
+    "UpstreamTag",
+    "UpstreamVersion",
+    "Behind",
+    "TagFilter",
+    "VanityUrl",
+    "PlanStatus",
+    "PlanDetail",
+    "Stage",
+    "Reason",
+];
+
+/// Plan results by lower-case package id: (status, detail).
+pub fn load_plan_results(plan_dir: &Path) -> HashMap<String, (String, String)> {
+    let mut results = HashMap::new();
+    if let Ok(text) = std::fs::read_to_string(plan_dir.join("komac_plan.json")) {
+        if let Ok(items) = serde_json::from_str::<Vec<crate::komac::PlanItem>>(&text) {
+            for item in items {
+                let detail = match &item.checks {
+                    Some(checks) => format!("{} -> {} assets {}", item.tag, item.version, checks.assets),
+                    None => format!("{} -> {} (unchecked, no --urls)", item.tag, item.version),
+                };
+                results.insert(item.package_id.to_ascii_lowercase(), ("planned".to_string(), detail));
+            }
+        }
+    }
+    if let Ok(mut reader) = csv::Reader::from_path(plan_dir.join("komac_skipped.csv")) {
+        for row in reader.records().flatten() {
+            let package_id = row.get(0).unwrap_or_default().to_ascii_lowercase();
+            let reason = row.get(3).unwrap_or_default().to_string();
+            results.insert(package_id, ("skipped".to_string(), reason));
+        }
+    }
+    results
+}
+
+fn source_type(package: &PackageRef) -> String {
+    if !package.github_repo.is_empty() {
+        return "github".to_string();
+    }
+    match package.extra_source.split_once(':') {
+        Some((kind, _)) => kind.to_string(),
+        None => "none".to_string(),
+    }
+}
+
+/// Write the CSV; returns (rows, rows per stage).
+pub fn write(
+    state: &State,
+    packages: &[PackageRef],
+    plan_dir: &Path,
+    output: &Path,
+) -> Result<(usize, Vec<(String, usize)>)> {
+    let repos = state.repo_state()?;
+    let fetch_info = state.repo_fetch_info()?;
+    let vanity: HashSet<String> = state.vanity_packages().unwrap_or_default().into_iter().collect();
+    let plan = load_plan_results(plan_dir);
+
+    // Siblings per repository, for the shared-repo rules of the sweep.
+    let mut per_repo: HashMap<&str, Vec<&PackageRef>> = HashMap::new();
+    for package in packages {
+        if !package.github_repo.is_empty() {
+            per_repo.entry(package.github_repo.as_str()).or_default().push(package);
+        }
+    }
+
+    if let Some(parent) = output.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let mut writer = csv::Writer::from_path(output)?;
+    writer.write_record(HEADER)?;
+    let mut stages: HashMap<String, usize> = HashMap::new();
+
+    for package in packages {
+        let lower = package.package_id.to_ascii_lowercase();
+        let kind = source_type(package);
+        let extra_url = package
+            .extra_source
+            .split_once(':')
+            .map(|(_, url)| url.to_string())
+            .unwrap_or_default();
+        let siblings = per_repo.get(package.github_repo.as_str());
+        let in_repo = siblings.map(|list| list.len()).unwrap_or(0);
+
+        // Tags known for this package: the repository's list, or for an
+        // extra source the single cached upstream value.
+        let (tags, fetch_source, fetch_error, checked_at, swept) = if kind == "github" {
+            let info = fetch_info.get(&package.github_repo);
+            let tags = repos
+                .get(&package.github_repo)
+                .map(|entry| {
+                    if entry.versions.is_empty() {
+                        entry.upstream.iter().cloned().collect()
+                    } else {
+                        entry.versions.clone()
+                    }
+                })
+                .unwrap_or_default();
+            (
+                tags,
+                info.map(|i| i.0.clone()).unwrap_or_default(),
+                info.map(|i| i.1.clone()).unwrap_or_default(),
+                info.map(|i| i.2.clone()).unwrap_or_default(),
+                info.is_some(),
+            )
+        } else if kind != "none" {
+            let key = format!("extra:{lower}:{}", package.extra_source);
+            let value = state.get_meta(&key).ok().flatten();
+            let at = state.get_meta(&format!("{key}:at")).ok().flatten().unwrap_or_default();
+            (
+                value.clone().filter(|v| !v.is_empty()).into_iter().collect(),
+                if value.is_some() { "extra-source".to_string() } else { String::new() },
+                String::new(),
+                at,
+                value.is_some(),
+            )
+        } else {
+            (Vec::new(), String::new(), String::new(), String::new(), false)
+        };
+
+        let raw_best = max_version(tags.iter().map(String::as_str)).unwrap_or_default();
+        let siblings_differ = siblings
+            .map(|list| {
+                list.iter()
+                    .filter_map(|p| tagpick::major_of(&p.winget_version))
+                    .collect::<HashSet<_>>()
+                    .len()
+                    > 1
+            })
+            .unwrap_or(false);
+        let picked = tagpick::pick(&tags, &package.package_id, &package.winget_version, siblings_differ);
+
+        let (tag_filter, behind, mut stage, mut reason): (String, String, &str, String) = if kind == "none" {
+            ("".into(), "".into(), "index", "no supported source (GitHub, GitLab, Gitea/Forgejo, Bitbucket, SourceForge, SourceHut, latest.yml)".to_string())
+        } else if !swept {
+            ("".into(), "unknown".into(), "index", "not checked yet: run sweep".to_string())
+        } else if tags.is_empty() {
+            let why = if !fetch_error.is_empty() {
+                fetch_error.clone()
+            } else if kind == "github" {
+                "no releases or tags found".to_string()
+            } else if kind == "latestyml" {
+                "no latest.yml/latest.json next to the installer, or nothing newer".to_string()
+            } else {
+                format!("{kind}: no newer version found at the source")
+            };
+            ("".into(), "unknown".into(), "fetch", why)
+        } else if picked.is_some() {
+            ("pass".into(), "yes".into(), "behind", "newer upstream version".to_string())
+        } else if !is_newer(&raw_best, &package.winget_version) {
+            ("up-to-date".into(), "no".into(), "up-to-date", "WinGet already has the newest upstream version".to_string())
+        } else {
+            let pin = tagpick::pins_major(&package.package_id, &package.winget_version, siblings_differ);
+            let verdict = match tagpick::judge(&raw_best, &package.package_id, &package.winget_version, pin) {
+                Err(why) => format!("{why:?}"),
+                Ok(_) => "Other".to_string(),
+            };
+            let explain = match verdict.as_str() {
+                "Prefix" => "newest tag belongs to another component (prefix)",
+                "Unstable" => "newest tag is a prerelease",
+                "MajorLine" => "newest tag is on another major line",
+                "Shape" => "newest tag uses another numbering scheme",
+                _ => "newest tag rejected",
+            };
+            (
+                format!("rejected:{verdict}"),
+                "no".into(),
+                "filtered",
+                format!("{explain}: {raw_best}"),
+            )
+        };
+
+        let (plan_status, plan_detail) = plan.get(&lower).cloned().unwrap_or_default();
+        if stage == "behind" && !plan_status.is_empty() {
+            if plan_status == "planned" {
+                stage = "planned";
+                reason = "ready for komac".to_string();
+            } else {
+                stage = "plan-skipped";
+                reason = plan_detail.clone();
+            }
+        }
+        *stages.entry(stage.to_string()).or_default() += 1;
+
+        let (picked_tag, picked_version) = picked
+            .map(|p| (p.tag, p.version))
+            .unwrap_or_default();
+        writer.write_record([
+            package.package_id.as_str(),
+            package.winget_version.as_str(),
+            kind.as_str(),
+            package.github_repo.as_str(),
+            extra_url.as_str(),
+            &if in_repo > 0 { in_repo.to_string() } else { String::new() },
+            fetch_source.as_str(),
+            fetch_error.as_str(),
+            checked_at.as_str(),
+            &tags.len().to_string(),
+            raw_best.as_str(),
+            picked_tag.as_str(),
+            picked_version.as_str(),
+            behind.as_str(),
+            tag_filter.as_str(),
+            if vanity.contains(&lower) { "true" } else { "false" },
+            plan_status.as_str(),
+            plan_detail.as_str(),
+            stage,
+            reason.as_str(),
+        ])?;
+    }
+    writer.flush()?;
+    let mut counts: Vec<(String, usize)> = stages.into_iter().collect();
+    counts.sort_by(|a, b| b.1.cmp(&a.1));
+    Ok((packages.len(), counts))
+}

@@ -1,0 +1,17 @@
+# Copy to winget-tool.toml (read from the current folder) or pass --config.
+# Every key is optional; flags on the command line win over this file.
+
+repo_root = "../winget-pkgs"
+db = "data/upstream_state.db"
+token_env = "GITHUB_TOKEN"          # name of the variable, not the token
+target_repo = "microsoft/winget-pkgs"
+
+[plan]
+rest_delay_ms = 750                  # pause between GitHub REST calls
+search_delay_ms = 2500               # pause between search calls (limit 30/min)
+min_release_age_hours = 0.0          # skip releases younger than this
+allow_prerelease = false             # GitHub's prerelease flag
+pr_check = true                      # skip when an open or merged PR has this version
+
+[apply]
+pause_seconds = 0                    # wait between komac submissions

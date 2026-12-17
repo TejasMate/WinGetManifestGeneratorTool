@@ -196,3 +196,8 @@ Dockerfile.local
 
 winget-pkgs/
 data/
+# Rust tool (winget-tool): build output, state database, run outputs
+target/
+data/*
+!data/README.md
+winget-tool.toml

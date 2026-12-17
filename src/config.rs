@@ -1,0 +1,142 @@
+//! Settings file, `winget-tool.toml` by default.
+//!
+//! Every value has a built-in default, so the file is optional and may hold
+//! only the keys you want to change. A command-line flag wins over the file.
+//!
+//! ```toml
+//! repo_root = "../winget-pkgs"
+//! db = "data/upstream_state.db"
+//! token_env = "GITHUB_TOKEN"
+//! target_repo = "microsoft/winget-pkgs"
+//!
+//! [plan]
+//! rest_delay_ms = 750          # pause between GitHub REST calls
+//! search_delay_ms = 2500       # pause between GitHub search calls (30/min limit)
+//! min_release_age_hours = 0.0  # skip releases younger than this (assets still uploading)
+//! allow_prerelease = false     # GitHub's prerelease flag
+//! pr_check = true              # skip when an open or merged PR has this version
+//!
+//! [apply]
+//! pause_seconds = 0            # wait between komac submissions
+//! ```
+
+use anyhow::{Context, Result};
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+
+pub const DEFAULT_FILE: &str = "winget-tool.toml";
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub repo_root: PathBuf,
+    pub db: PathBuf,
+    pub token_env: String,
+    pub target_repo: String,
+    pub plan: PlanConfig,
+    pub apply: ApplyConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PlanConfig {
+    pub rest_delay_ms: u64,
+    pub search_delay_ms: u64,
+    pub min_release_age_hours: f64,
+    pub allow_prerelease: bool,
+    pub pr_check: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ApplyConfig {
+    pub pause_seconds: u64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            repo_root: PathBuf::from("../winget-pkgs"),
+            db: PathBuf::from("data/upstream_state.db"),
+            token_env: "GITHUB_TOKEN".to_string(),
+            target_repo: "microsoft/winget-pkgs".to_string(),
+            plan: PlanConfig::default(),
+            apply: ApplyConfig::default(),
+        }
+    }
+}
+
+impl Default for PlanConfig {
+    fn default() -> Self {
+        Self {
+            rest_delay_ms: 750,
+            search_delay_ms: 2500,
+            min_release_age_hours: 0.0,
+            allow_prerelease: false,
+            pr_check: true,
+        }
+    }
+}
+
+impl Config {
+    /// Load `explicit` (must exist), else `winget-tool.toml` in the current
+    /// folder when present, else the built-in defaults.
+    pub fn load(explicit: Option<&Path>) -> Result<Self> {
+        let path = match explicit {
+            Some(path) => path.to_path_buf(),
+            None => {
+                let default = PathBuf::from(DEFAULT_FILE);
+                if !default.exists() {
+                    return Ok(Self::default());
+                }
+                default
+            }
+        };
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading config {}", path.display()))?;
+        Self::parse(&text).with_context(|| format!("parsing config {}", path.display()))
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        Ok(toml::from_str(text)?)
+    }
+
+    /// The GitHub token from the configured variable, if set and not blank.
+    pub fn token(&self) -> Option<String> {
+        std::env::var(&self.token_env)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_file_gives_defaults() {
+        let config = Config::parse("").unwrap();
+        assert_eq!(config.repo_root, PathBuf::from("../winget-pkgs"));
+        assert_eq!(config.target_repo, "microsoft/winget-pkgs");
+        assert!(config.plan.pr_check);
+        assert_eq!(config.plan.search_delay_ms, 2500);
+    }
+
+    #[test]
+    fn partial_file_overrides_only_given_keys() {
+        let config = Config::parse(
+            "token_env = \"MY_TOKEN\"\n[plan]\nrest_delay_ms = 100\n[apply]\npause_seconds = 30\n",
+        )
+        .unwrap();
+        assert_eq!(config.token_env, "MY_TOKEN");
+        assert_eq!(config.plan.rest_delay_ms, 100);
+        assert_eq!(config.plan.search_delay_ms, 2500);
+        assert_eq!(config.apply.pause_seconds, 30);
+        assert_eq!(config.db, PathBuf::from("data/upstream_state.db"));
+    }
+
+    #[test]
+    fn unknown_key_is_an_error() {
+        assert!(Config::parse("repo_rot = \"x\"").is_err());
+    }
+}
