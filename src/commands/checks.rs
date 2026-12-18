@@ -88,7 +88,12 @@ pub(crate) fn cmd_health(repo_root: PathBuf, db: PathBuf, json: bool) -> Result<
             }
         }
         Err(error) => {
-            println!("  database open           : FAILED ({error})");
+            if db.exists() {
+                println!("  database open           : FAILED ({error})");
+            } else {
+                println!("  database open           : no database at {}", db.display());
+                println!("                            run `pkgscout index` first to create it");
+            }
         }
     }
     Ok(())

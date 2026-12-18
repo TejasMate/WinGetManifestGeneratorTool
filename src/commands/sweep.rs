@@ -270,11 +270,26 @@ pub(crate) fn cmd_sweep(args: SweepArgs) -> Result<()> {
             );
             cache_reused = true;
             vanity_packages = stored.clone();
-        } else if let Some(path) = &vanity_csv {
-            // Asked for explicitly; it is not checked against the commit.
+        } else if let Some(path) = vanity_csv
+            .as_ref()
+            .filter(|path| csv_commit_is_stale(path, commit.as_deref()).is_none_or(|stale| {
+                if stale {
+                    eprintln!(
+                        "sweep: {} was made for another winget-pkgs commit; scanning instead",
+                        path.display()
+                    );
+                }
+                !stale
+            }))
+        {
             eprintln!(
-                "sweep: VanityUrl from {} as asked (not checked against the winget-pkgs commit)",
-                path.display()
+                "sweep: VanityUrl from {} as asked{}",
+                path.display(),
+                if csv_commit_is_stale(path, commit.as_deref()).is_some() {
+                    " (its commit matches)"
+                } else {
+                    " (no .prov.json next to it, so not checked against the winget-pkgs commit)"
+                }
             );
             match vanity::load_package_set(path) {
                 Ok(set) => vanity_packages = set,
@@ -441,23 +456,39 @@ pub(crate) fn cmd_sweep(args: SweepArgs) -> Result<()> {
                 .num_threads(workers.max(1))
                 .build()
                 .expect("thread pool");
-            let results: Vec<(usize, Option<String>)> = pool.install(|| {
+            let results: Vec<(usize, Option<String>, bool)> = pool.install(|| {
                 due_indices
                     .par_iter()
                     .map(|&index| {
                         let package = extra_packages[index];
                         // Saved whether newer or not, so the next run knows
                         // the source answers; the tag filter decides "newer".
+                        let before = crate::http::temporary_failures_on_this_thread();
                         let found = extra_sources::found_for(&package.extra_source);
-                        (index, found)
+                        // No answer because the request failed is not the
+                        // same as the source having nothing.
+                        let failed = found.is_none()
+                            && crate::http::temporary_failures_on_this_thread() > before;
+                        (index, found, failed)
                     })
                     .collect()
             });
-            for (index, found) in results {
+            let mut failed_probes = vec![false; count];
+            for (index, found, failed) in results {
                 probed[index] = found;
+                failed_probes[index] = failed;
+            }
+            let failed_count = failed_probes.iter().filter(|failed| **failed).count();
+            if failed_count > 0 {
+                eprintln!(
+                    "sweep: {failed_count} extra-source probes failed (network or server); not cached, tried again next run"
+                );
             }
             // Write cache after all probes finish, one package at a time.
             for &index in &due_indices {
+                if failed_probes[index] {
+                    continue;
+                }
                 let cache_key = &cache_keys[index];
                 let found = &probed[index];
                 let _ = state.set_meta(cache_key, found.as_deref().unwrap_or(""));
@@ -670,4 +701,33 @@ pub(crate) fn cmd_sweep(args: SweepArgs) -> Result<()> {
         anyhow::bail!("{failed_no_cache} repositories failed with no cached upstream value (limit {outage_limit}): likely a network or GitHub outage");
     }
     Ok(())
+}
+
+/// Whether a vanity CSV was made for a different winget-pkgs commit than
+/// `commit`, from the `commit` in its `<csv>.prov.json`. `None` when the
+/// note is missing or has no commit.
+fn csv_commit_is_stale(csv: &std::path::Path, commit: Option<&str>) -> Option<bool> {
+    let mut note = csv.as_os_str().to_os_string();
+    note.push(".prov.json");
+    let text = std::fs::read_to_string(note).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let saved = value.get("commit")?.as_str()?;
+    Some(commit.is_some_and(|commit| !commit.is_empty() && saved != commit))
+}
+
+#[cfg(test)]
+mod csv_commit_tests {
+    use super::csv_commit_is_stale;
+
+    #[test]
+    fn a_csv_is_stale_only_when_its_note_names_another_commit() {
+        let dir = std::env::temp_dir().join(format!("pkgscout-csvnote-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("dup.csv");
+        assert_eq!(csv_commit_is_stale(&csv, Some("abc")), None);
+        std::fs::write(dir.join("dup.csv.prov.json"), r#"{"commit":"abc"}"#).unwrap();
+        assert_eq!(csv_commit_is_stale(&csv, Some("abc")), Some(false));
+        assert_eq!(csv_commit_is_stale(&csv, Some("def")), Some(true));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

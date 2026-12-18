@@ -65,6 +65,17 @@ enum Method {
     Patch,
 }
 
+thread_local! {
+    static FAILURES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many requests made by this thread failed in a way that may pass
+/// (no answer, timeout, 429, 5xx). Compare two readings to learn whether
+/// a piece of work met such a failure; a 404 or other 4xx does not count.
+pub fn temporary_failures_on_this_thread() -> u64 {
+    FAILURES.with(std::cell::Cell::get)
+}
+
 /// A request being built.
 pub struct Request {
     method: Method,
@@ -210,8 +221,16 @@ impl Request {
 
         match wait_channel(head_rx) {
             Some(Ok((head, body_rx))) => Ok(Response { head, body_rx }),
-            Some(Err(err)) => Err(err),
-            None => Err(Error::Message("HTTP worker channel closed unexpectedly".into())),
+            Some(Err(err)) => {
+                if err.is_temporary() {
+                    FAILURES.with(|count| count.set(count.get() + 1));
+                }
+                Err(err)
+            }
+            None => {
+                FAILURES.with(|count| count.set(count.get() + 1));
+                Err(Error::Message("HTTP worker channel closed unexpectedly".into()))
+            }
         }
     }
 }
@@ -314,6 +333,17 @@ impl Response {
             rx: self.body_rx,
             current: Vec::new(),
             offset: 0,
+        }
+    }
+}
+
+impl Error {
+    /// A failure that may pass on a later try: no answer, a timeout,
+    /// 429 or a 5xx. Not a 404 or another 4xx.
+    pub fn is_temporary(&self) -> bool {
+        match self {
+            Error::Status(code, _) => *code == 429 || *code >= 500,
+            _ => true,
         }
     }
 }

@@ -3,6 +3,7 @@
 //! Stages: `version-cmp` -> `index` -> `sweep` -> `plan` -> `apply`.
 
 mod alltags;
+mod updatecheck;
 mod commands;
 mod applyrun;
 mod assets;
@@ -181,7 +182,7 @@ Diagnostics, Rules & Maintenance:
 #[derive(Parser)]
 #[command(
     name = "pkgscout",
-    version,
+    version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("PKGSCOUT_GIT_HASH"), ")"),
     about = "Zero-quota upstream fetcher and manifest engine for winget-pkgs",
     before_help = TOP_LEVEL_GROUPED_COMMANDS,
     help_template = "{about-with-newline}\n{usage-heading} {usage}\n\n{before-help}\n\nOptions:\n{options}{after-help}"
@@ -870,7 +871,12 @@ fn run_cli(cli: Cli) -> Result<u8> {
     let _ = CONFIG.set(loaded);
     filelist::set_skip_untracked(cli.no_untracked);
     let mut exit_code = 0u8;
-    dispatch_command(cli.command, &mut exit_code)?;
+    let update_notice = updatecheck::start();
+    let result = dispatch_command(cli.command, &mut exit_code);
+    if result.is_ok() {
+        updatecheck::finish(update_notice);
+    }
+    result?;
     Ok(exit_code)
 }
 

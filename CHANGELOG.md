@@ -4,6 +4,21 @@ All notable changes to PkgScout are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- `config show`: the settings in effect, where they came from, and whether a token is set.
+- `--version` shows the commit the binary was built from.
+- A one-line notice when a newer release exists (interactive terminals only,
+  once a day; `PKGSCOUT_NO_UPDATE_CHECK=1` turns it off).
+- CI checks formatting; weekly dependency audit and monthly GitHub schema refresh workflows.
+
+### Fixed
+- A failed extra-source probe is no longer cached as "no answer"; it is tried again next run.
+- `sweep --vanity-csv` is ignored when its `.prov.json` names another winget-pkgs commit.
+- `health` says to run `index` when the database does not exist.
+- Output files are written to a temp file and renamed; feed retries honour `Retry-After`.
+
 ## [0.1.0] - 2026-12-18
 
 First release of the Rust tool, renamed from WinGetManifestGeneratorTool.

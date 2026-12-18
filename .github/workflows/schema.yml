@@ -1,0 +1,39 @@
+name: GitHub schema
+
+# Monthly: download GitHub's public GraphQL schema and open a pull request
+# when assets/github.graphql differs. The build checks every query against
+# this file, so a stale copy hides breaking changes.
+on:
+  schedule:
+    - cron: '41 4 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Download the schema
+        run: curl -fsSL https://docs.github.com/public/fpt/schema.docs.graphql -o assets/github.graphql
+      - name: Open a pull request when it changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet -- assets/github.graphql; then
+            echo "Schema unchanged."
+            exit 0
+          fi
+          branch="schema-refresh-$(date +%Y%m)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add assets/github.graphql
+          git commit -m "Refresh the GitHub GraphQL schema"
+          git push --force origin "$branch"
+          gh pr create --title "Refresh the GitHub GraphQL schema" \
+            --body "Downloaded from docs.github.com. CI builds every query against it." \
+            --base main --head "$branch" || true
