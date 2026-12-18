@@ -502,9 +502,24 @@ pub fn sourceforge_latest(url: &str) -> Option<String> {
     sourceforge_best(&sourceforge_versions_in(&body, &project, &folder))
 }
 
+/// True when a path segment of the folder holds a version such as `1.2` or `v20.3.2`.
+/// The host is left out, as it can hold digits and dots.
+fn folder_has_version(folder: &str) -> bool {
+    let path = folder.split_once("://").map_or(folder, |(_, rest)| rest);
+    let path = path.split_once('/').map_or("", |(_, rest)| rest);
+    path.split('/').any(|segment| {
+        let bytes = segment.as_bytes();
+        bytes.windows(3).any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit())
+    })
+}
+
 /// URLs of the version files that sit next to an installer, in the order
 /// `latest.yml`, `latest.json`. Electron-builder writes these in the same
 /// release folder as the installer.
+///
+/// A folder named after a version (`/download/v20.3.2/`) holds the files of that
+/// release, so its version file describes the same release and can never be newer:
+/// no URLs are returned for it.
 pub fn version_file_urls(installer_url: &str) -> Vec<String> {
     let base = installer_url
         .split(['?', '#'])
@@ -518,23 +533,34 @@ pub fn version_file_urls(installer_url: &str) -> Vec<String> {
         return Vec::new();
     }
     let folder = &base[..=slash];
+    if folder_has_version(folder) {
+        return Vec::new();
+    }
     vec![format!("{folder}latest.yml"), format!("{folder}latest.json")]
 }
 
 /// Read a version from a `latest.yml` or `latest.json` body.
-/// JSON is parsed first; otherwise the first `version:` line is used.
+///
+/// The body must look like an update feed, not just contain a version: YAML
+/// needs a `files:` or `path:` line next to `version:`, JSON needs `files`,
+/// `path` or `platforms` next to `version`. Any other page or file that
+/// happens to mention a version is ignored.
 /// Split out so tests need no network.
 pub fn parse_version_file(body: &str) -> Option<String> {
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(body)
-        && let Some(version) = value.get("version").and_then(|v| v.as_str())
-    {
-        let version = version.trim();
-        if !version.is_empty() {
-            return Some(version.to_string());
-        }
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(body) {
+        let feed = ["files", "path", "platforms"].iter().any(|key| value.get(key).is_some());
+        let version = value.get("version").and_then(|v| v.as_str()).map(str::trim);
+        return match (feed, version) {
+            (true, Some(version)) if !version.is_empty() => Some(version.to_string()),
+            _ => None,
+        };
+    }
+    let has_feed_key = body.lines().any(|line| line.starts_with("files:") || line.starts_with("path:"));
+    if !has_feed_key {
+        return None;
     }
     for line in body.lines() {
-        if let Some(rest) = line.trim_start().strip_prefix("version:") {
+        if let Some(rest) = line.strip_prefix("version:") {
             let value = rest
                 .trim()
                 .trim_matches('"')
@@ -744,17 +770,24 @@ mod tests {
 
     #[test]
     fn version_file_urls_share_installer_folder() {
-        let urls = version_file_urls(
-            "https://github.com/microsoft/winget-cli/releases/download/v1.12.350/Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle?download=1",
-        );
+        let urls = version_file_urls("https://download.example.org/app/win/App-Setup.exe?download=1");
         assert_eq!(
             urls,
             vec![
-                "https://github.com/microsoft/winget-cli/releases/download/v1.12.350/latest.yml".to_string(),
-                "https://github.com/microsoft/winget-cli/releases/download/v1.12.350/latest.json".to_string(),
+                "https://download.example.org/app/win/latest.yml".to_string(),
+                "https://download.example.org/app/win/latest.json".to_string(),
             ]
         );
         assert!(version_file_urls("not-a-url").is_empty());
+    }
+
+    #[test]
+    fn versioned_folders_are_not_probed() {
+        // The file in a release folder describes that same release.
+        assert!(version_file_urls("https://github.com/microsoft/winget-cli/releases/download/v1.12.350/a.exe").is_empty());
+        assert!(version_file_urls("https://cdn.example.org/app/2.5/App-Setup.exe").is_empty());
+        // Digits and dots in the host do not count.
+        assert!(!version_file_urls("https://cdn1.2x.example.org/app/App-Setup.exe").is_empty());
     }
 
     #[test]
@@ -764,6 +797,20 @@ mod tests {
         let json = r#"{"version":"1.55.0","files":[]}"#;
         assert_eq!(parse_version_file(json).as_deref(), Some("1.55.0"));
         assert_eq!(parse_version_file("files: []"), None);
+    }
+
+    #[test]
+    fn parse_version_file_ignores_what_is_not_an_update_feed() {
+        // A version with no feed keys: some other file or a page.
+        assert_eq!(parse_version_file("version: 3.1.4\nname: other-tool\n"), None);
+        assert_eq!(parse_version_file(r#"{"version":"2.0.0","name":"x"}"#), None);
+        assert_eq!(parse_version_file("<html><body>version: 9.9</body></html>"), None);
+        // Updater formats with their own keys.
+        assert_eq!(
+            parse_version_file(r#"{"version":"1.0.1","platforms":{}}"#).as_deref(),
+            Some("1.0.1")
+        );
+        assert_eq!(parse_version_file("version: 1.2.3\npath: App.exe\n").as_deref(), Some("1.2.3"));
     }
 
     #[test]
@@ -827,24 +874,6 @@ mod tests {
     }
 
     // Live network tests: ignored by default; run with `cargo test -- --ignored`.
-    #[test]
-    #[ignore]
-    fn live_latest_yml_equal_or_lower_version() {
-        // A real installer URL whose release folder ships latest.yml.
-        let installer =
-            "https://github.com/super-productivity/super-productivity/releases/download/v20.3.2/Super-Productivity-Setup.exe";
-        let upstream = latest_yml(installer).expect("latest.yml must parse");
-        // Equal version: not newer.
-        assert!(latest_for(&format!("latestyml:{installer}"), &upstream).is_none());
-        // Lower current version: upstream is newer, so a version is returned.
-        assert_eq!(
-            latest_for(&format!("latestyml:{installer}"), "0.0.1"),
-            Some(upstream)
-        );
-        // Higher current version: not newer.
-        assert!(latest_for(&format!("latestyml:{installer}"), "999.0.0").is_none());
-    }
-
     #[test]
     #[ignore]
     fn live_sourcehut_latest_returns_a_version() {
