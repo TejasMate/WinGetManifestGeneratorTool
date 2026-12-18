@@ -61,8 +61,8 @@ pub struct UpdateVersion {
 
     #[arg(
         long,
-        default_value_t = std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN),
-        help = "Number of installers to download at the same time",
+        default_value_t = Downloader::default_concurrent_downloads(),
+        help = "Number of installers to download at the same time (default: CPU cores, at most 4)",
     )]
     concurrent_downloads: NonZeroUsize,
 
@@ -157,7 +157,7 @@ impl UpdateVersion {
             identifier,
             version,
             urls,
-            concurrent_downloads: std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN),
+            concurrent_downloads: Downloader::default_concurrent_downloads(),
             resolves: Vec::new(),
             submit: false,
             exit: true,

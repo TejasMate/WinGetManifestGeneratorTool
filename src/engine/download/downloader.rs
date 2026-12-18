@@ -35,6 +35,10 @@ impl Downloader {
 
     const MAX_ATTEMPTS: u32 = 3;
 
+    /// The most installers downloaded at once unless asked for more. Using every CPU core can
+    /// saturate a home connection or disk and make large downloads time out.
+    const DEFAULT_CONCURRENT_DOWNLOADS: usize = 4;
+
     const APPLICATION: &'static str = "application";
 
     const OCTET_STREAM: &'static str = "octet-stream";
@@ -50,7 +54,15 @@ impl Downloader {
     /// [`ClientBuilder::build`]: reqwest::ClientBuilder::build
     #[expect(unused)]
     pub fn new() -> reqwest::Result<Self> {
-        Self::new_with_concurrent(thread::available_parallelism().unwrap_or(NonZeroUsize::MIN))
+        Self::new_with_concurrent(Self::default_concurrent_downloads())
+    }
+
+    /// The default number of concurrent downloads: the CPU core count, capped at
+    /// [`Self::DEFAULT_CONCURRENT_DOWNLOADS`].
+    pub fn default_concurrent_downloads() -> NonZeroUsize {
+        thread::available_parallelism()
+            .unwrap_or(NonZeroUsize::MIN)
+            .min(NonZeroUsize::new(Self::DEFAULT_CONCURRENT_DOWNLOADS).unwrap_or(NonZeroUsize::MIN))
     }
 
     /// Creates a new Downloader with a specified number of maximum concurrent downloads.
@@ -327,6 +339,12 @@ mod tests {
     use url::Url;
 
     use super::{ContentTypeError, HttpStatusError, PreDownload};
+
+    #[test]
+    fn default_concurrent_downloads_is_capped() {
+        let count = super::Downloader::default_concurrent_downloads().get();
+        assert!((1..=4).contains(&count), "{count}");
+    }
 
     #[test]
     fn only_server_side_statuses_are_transient() {
