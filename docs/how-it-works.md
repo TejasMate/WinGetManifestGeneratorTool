@@ -83,7 +83,7 @@ the same file name in different folders stay apart.
 Other commands: `vanity` (same installer URL with different hashes across
 versions; `--removal-plan <csv>` downloads each shared file and keeps only old
 versions whose file now matches the newest version; `--skip-live-check` skips
-that check, and `--live-limit N` checks only the first N rows), `recheck-plan`, `removal-script`, `health`, `probe <owner/repo>`,
+that check, and `--live-limit N` checks only the first N rows), `recheck-plan`, `removal-script`, `health`, `config show` (the settings in effect and where they came from; never prints the token), `probe <owner/repo>`,
 `version-cmp <a> <b>`.
 
 ## Debug CSV

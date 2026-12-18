@@ -35,12 +35,12 @@
 //! ```
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_FILE: &str = "pkgscout.toml";
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub repo_root: PathBuf,
@@ -62,7 +62,7 @@ pub struct Config {
 
 /// One skip-list entry. `id` is a package identifier; `*` matches any
 /// characters (`BtbN.FFmpeg.*`). Case does not matter.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkipRule {
     pub id: String,
@@ -109,7 +109,7 @@ impl Config {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PlanConfig {
     pub rest_delay_ms: u64,
@@ -140,7 +140,7 @@ pub struct PlanConfig {
     pub parallel: usize,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ApplyConfig {
     pub pause_seconds: u64,
@@ -173,7 +173,7 @@ impl Default for Config {
 }
 
 /// `coverage`: who keeps each package updated, from merged PRs.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CoverageConfig {
     /// Days of merged PRs to look at.
@@ -191,7 +191,7 @@ impl Default for CoverageConfig {
 }
 
 /// `dead-urls`: when an installer URL counts as dead, and how hard to check.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DeadUrlConfig {
     /// Days from the first failure to the latest one before a URL is
@@ -257,19 +257,24 @@ impl Config {
     /// Load `explicit` (must exist), else `pkgscout.toml` in the current
     /// folder when present, else the built-in defaults.
     pub fn load(explicit: Option<&Path>) -> Result<Self> {
-        let path = match explicit {
-            Some(path) => path.to_path_buf(),
-            None => {
-                let default = PathBuf::from(DEFAULT_FILE);
-                if !default.exists() {
-                    return Ok(Self::default());
-                }
-                default
-            }
+        let Some(path) = Self::locate(explicit) else {
+            return Ok(Self::default());
         };
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading config {}", path.display()))?;
         Self::parse(&text).with_context(|| format!("parsing config {}", path.display()))
+    }
+
+    /// The settings file [`load`](Self::load) would read: `explicit`, else
+    /// `pkgscout.toml` in the current folder if it exists, else none.
+    pub fn locate(explicit: Option<&Path>) -> Option<PathBuf> {
+        match explicit {
+            Some(path) => Some(path.to_path_buf()),
+            None => {
+                let default = PathBuf::from(DEFAULT_FILE);
+                default.exists().then_some(default)
+            }
+        }
     }
 
     pub fn parse(text: &str) -> Result<Self> {
@@ -285,6 +290,55 @@ impl Config {
         #[cfg(test)]
         let fallback = || None;
         resolve_token(from_env, fallback)
+    }
+}
+
+/// Where the settings in effect came from, for `config show`.
+pub struct ShowContext<'a> {
+    /// The settings file read, if any.
+    pub file: Option<&'a Path>,
+    /// `--repository` or PKGSCOUT_REPOSITORY, if given.
+    pub repository_override: Option<&'a str>,
+    /// Value of the token variable, if set (never printed).
+    pub token_from_env: Option<&'a str>,
+    /// Whether the credential store holds a token.
+    pub token_in_store: bool,
+}
+
+impl Config {
+    /// The settings in effect, as text: where they came from, the token
+    /// status (never the token), then every value as TOML.
+    pub fn show(&self, context: &ShowContext) -> Result<String> {
+        let mut out = String::new();
+        match context.file {
+            Some(path) => out.push_str(&format!("settings file : {}\n", path.display())),
+            None => out.push_str(&format!(
+                "settings file : none ({DEFAULT_FILE} not found; built-in defaults)\n"
+            )),
+        }
+        match context.repository_override {
+            Some(repo) => out.push_str(&format!(
+                "target repo   : {repo} (--repository or PKGSCOUT_REPOSITORY)\n"
+            )),
+            None => out.push_str(&format!("target repo   : {}\n", self.target_repo)),
+        }
+        let env_set = context.token_from_env.is_some_and(|value| !value.trim().is_empty());
+        let token = if env_set {
+            format!("set in {}", self.token_env)
+        } else if context.token_in_store {
+            format!("{} not set; using the token in the credential store", self.token_env)
+        } else {
+            format!("not set ({} is empty and the credential store has none)", self.token_env)
+        };
+        out.push_str(&format!("token         : {token}\n"));
+        match (std::env::var("PKGSCOUT_MY_LOGIN").ok().filter(|v| !v.trim().is_empty()), &self.my_login) {
+            (Some(login), _) => out.push_str(&format!("my login      : {login} (PKGSCOUT_MY_LOGIN)\n")),
+            (None, Some(login)) => out.push_str(&format!("my login      : {login}\n")),
+            (None, None) => out.push_str("my login      : not set\n"),
+        }
+        out.push_str("\n# Values in effect (defaults filled in)\n");
+        out.push_str(&toml::to_string_pretty(self).context("writing settings as TOML")?);
+        Ok(out)
     }
 }
 
@@ -358,5 +412,46 @@ mod tests {
             Some("ghp_keyring")
         );
         assert_eq!(resolve_token(None, || None), None);
+    }
+
+    #[test]
+    fn show_lists_values_and_never_the_token() {
+        let config = Config::parse("target_repo = \"me/winget\"\n[plan]\nparallel = 7\n").unwrap();
+        let text = config
+            .show(&ShowContext {
+                file: Some(Path::new("pkgscout.toml")),
+                repository_override: None,
+                token_from_env: Some("ghp_secretvalue"),
+                token_in_store: false,
+            })
+            .unwrap();
+        assert!(text.contains("settings file : pkgscout.toml"));
+        assert!(text.contains("target repo   : me/winget"));
+        assert!(text.contains("set in GITHUB_TOKEN"));
+        assert!(!text.contains("ghp_secretvalue"));
+        assert!(text.contains("parallel = 7"));
+        assert!(text.contains("rest_delay_ms = 750"), "defaults are filled in:\n{text}");
+    }
+
+    #[test]
+    fn show_without_file_or_token_says_so() {
+        let text = Config::default()
+            .show(&ShowContext {
+                file: None,
+                repository_override: Some("a/b"),
+                token_from_env: None,
+                token_in_store: false,
+            })
+            .unwrap();
+        assert!(text.contains("none (pkgscout.toml not found"));
+        assert!(text.contains("a/b (--repository or PKGSCOUT_REPOSITORY)"));
+        assert!(text.contains("token         : not set"));
+    }
+
+    #[test]
+    fn shown_settings_parse_back() {
+        let text = toml::to_string_pretty(&Config::default()).unwrap();
+        let again = Config::parse(&text).unwrap();
+        assert_eq!(again.plan.parallel, Config::default().plan.parallel);
     }
 }

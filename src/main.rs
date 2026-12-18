@@ -168,6 +168,7 @@ Diagnostics, Rules & Maintenance:
   stats           Counts and timings of recent sweep and plan runs
   probe           Diagnose the feed and git sources for one repository
   version-cmp     Compare two versions using WinGet's ordering
+  config          Inspect the settings in effect (config show)
   rules-check     Test source rules and report found versions and URL reachability
   import-rules    Convert JSON or TypeScript shard definitions into TOML source rules
   tags            Fetch all repository tags via git ls-remote for tag-pattern learning
@@ -221,9 +222,22 @@ fn db_path(value: Option<PathBuf>) -> PathBuf {
 }
 
 #[derive(Subcommand)]
+enum ConfigAction {
+    /// Print the settings in effect: the file read, the target repository,
+    /// whether a token is set (never the token), and every value
+    Show,
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Compare two versions using WinGet's ordering
     VersionCmp { left: String, right: String },
+
+    /// Inspect the settings in effect
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
 
     /// Diagnose the feed and git sources for one repository
     Probe { repo: String },
@@ -465,13 +479,32 @@ where
     F: FnOnce(&PathBuf) -> Result<()>,
 {
     ensure_parent(path)?;
-    let tmp_path = {
-        let mut text = path.as_os_str().to_os_string();
-        text.push(".tmp");
-        PathBuf::from(text)
-    };
+    let tmp_path = tmp_sibling(path);
     write(&tmp_path)?;
     std::fs::rename(&tmp_path, path)?;
+    Ok(())
+}
+
+/// `<path>.tmp`: where a file is written before it replaces `path`.
+pub(crate) fn tmp_sibling(path: &Path) -> PathBuf {
+    let mut text = path.as_os_str().to_os_string();
+    text.push(".tmp");
+    PathBuf::from(text)
+}
+
+/// Write a file so a crash never leaves it half written: write
+/// `<path>.tmp`, then rename it over `path`.
+pub(crate) fn write_file_atomic(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
+    ensure_parent(path)?;
+    let tmp = tmp_sibling(path);
+    std::fs::write(&tmp, contents)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Finish a file written to [`tmp_sibling`]: move it over `path`.
+pub(crate) fn commit_tmp(path: &Path) -> Result<()> {
+    std::fs::rename(tmp_sibling(path), path)?;
     Ok(())
 }
 
@@ -502,7 +535,8 @@ fn write_proof_note(path: &Path, extra: serde_json::Value) {
 }
 
 fn write_removal_csv(path: &Path, rows: &[vanity::RemovalRow]) -> Result<()> {
-    let mut writer = csv::Writer::from_path(path)?;
+    ensure_parent(path)?;
+    let mut writer = csv::Writer::from_path(tmp_sibling(path))?;
     writer.write_record([
         "PackageIdentifier",
         "Version",
@@ -522,7 +556,8 @@ fn write_removal_csv(path: &Path, rows: &[vanity::RemovalRow]) -> Result<()> {
         ])?;
     }
     writer.flush()?;
-    Ok(())
+    drop(writer);
+    commit_tmp(path)
 }
 
 fn read_removal_rows(path: &PathBuf) -> Result<Vec<vanity::RemovalRow>> {
@@ -810,6 +845,7 @@ fn main() -> std::process::ExitCode {
 
 fn run_cli(cli: Cli) -> Result<u8> {
     let loaded = config::Config::load(cli.config.as_deref())?;
+    let repository_text = cli.repository.as_ref().map(ToString::to_string);
     let upstream_repo = cli.repository.unwrap_or_else(|| {
         loaded
             .target_repo
@@ -817,6 +853,20 @@ fn run_cli(cli: Cli) -> Result<u8> {
             .unwrap_or(engine::github::Repository::WINGET_PKGS)
     });
     engine::github::set_upstream(upstream_repo);
+    if let Command::Config { action: ConfigAction::Show } = &cli.command {
+        let file = config::Config::locate(cli.config.as_deref());
+        let token_from_env = std::env::var(&loaded.token_env).ok();
+        let env_set = token_from_env.as_deref().is_some_and(|value| !value.trim().is_empty());
+        let repository = repository_text;
+        let context = config::ShowContext {
+            file: file.as_deref(),
+            repository_override: repository.as_deref(),
+            token_from_env: token_from_env.as_deref(),
+            token_in_store: !env_set && engine::token::TokenManager::stored_token().is_some(),
+        };
+        print!("{}", loaded.show(&context)?);
+        return Ok(0);
+    }
     let _ = CONFIG.set(loaded);
     filelist::set_skip_untracked(cli.no_untracked);
     let mut exit_code = 0u8;
@@ -826,6 +876,7 @@ fn run_cli(cli: Cli) -> Result<u8> {
 
 fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
     match command {
+        Command::Config { .. } => Ok(()), // handled in run_cli
         Command::VersionCmp { left, right } => {
             let ordering = version::compare_versions(&left, &right);
             println!("{:?}", ordering);
@@ -1068,7 +1119,7 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
             let map = coverage::load(&state, &rules);
             let index = state.cached_index()?;
             ensure_parent(&out)?;
-            let mut writer = csv::Writer::from_path(&out)?;
+            let mut writer = csv::Writer::from_path(tmp_sibling(&out))?;
             writer.write_record(["package_id", "winget_version", "coverage", "source"])?;
             let mut counts: std::collections::BTreeMap<(&str, String), usize> = Default::default();
             for package in &index {
@@ -1088,6 +1139,8 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
                 writer.write_record([&package.package_id, &package.winget_version, class.as_str(), &source])?;
             }
             writer.flush()?;
+            drop(writer);
+            commit_tmp(&out)?;
             println!(
                 "coverage: {} packages, {} merged PRs in the last {} days (written to {})",
                 index.len(),
@@ -1176,7 +1229,7 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
                     .collect()
             });
             ensure_parent(&out)?;
-            let mut writer = csv::Writer::from_path(&out)?;
+            let mut writer = csv::Writer::from_path(tmp_sibling(&out))?;
             writer.write_record(["package_id", "kind", "from", "status", "found", "winget", "detail"])?;
             let mut by_status: std::collections::BTreeMap<(String, String), usize> = Default::default();
             for row in &results {
@@ -1184,6 +1237,8 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
                 *by_status.entry((row.3.clone(), row.1.clone())).or_default() += 1;
             }
             writer.flush()?;
+            drop(writer);
+            commit_tmp(&out)?;
             println!("rules-check: {} rules in {:.0}s, written to {}", results.len(), started.elapsed().as_secs_f64(), out.display());
             let mut totals: std::collections::BTreeMap<String, usize> = Default::default();
             for ((status, _), count) in &by_status {
@@ -1215,7 +1270,7 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
             let header = "Written by `pkgscout import-rules`; regenerated on each import.\n\
                           Put your own rules in another file: files later by name win\n\
                           (for example manual.toml).";
-            std::fs::write(&out, ruleimport::to_toml(&rules, header))?;
+            write_file_atomic(&out, ruleimport::to_toml(&rules, header))?;
             let mut reasons: HashMap<String, usize> = HashMap::new();
             for (_, why) in &skipped {
                 let key = why.split(':').next().unwrap_or(why).to_string();
