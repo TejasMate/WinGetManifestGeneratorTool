@@ -64,16 +64,18 @@ pub fn run(args: ApplyArgs) -> Result<u8> {
         if json {
             let items: Vec<serde_json::Value> = rows
                 .into_iter()
-                .map(|[package_id, version, status, detail, pr_url, updated_at]| {
-                    serde_json::json!({
-                        "package_id": package_id,
-                        "version": version,
-                        "status": status,
-                        "detail": detail,
-                        "pr_url": if pr_url.is_empty() { None } else { Some(pr_url) },
-                        "updated_at": updated_at,
-                    })
-                })
+                .map(
+                    |[package_id, version, status, detail, pr_url, updated_at]| {
+                        serde_json::json!({
+                            "package_id": package_id,
+                            "version": version,
+                            "status": status,
+                            "detail": detail,
+                            "pr_url": if pr_url.is_empty() { None } else { Some(pr_url) },
+                            "updated_at": updated_at,
+                        })
+                    },
+                )
                 .collect();
             println!("{}", serde_json::to_string_pretty(&items)?);
         } else {
@@ -85,8 +87,8 @@ pub fn run(args: ApplyArgs) -> Result<u8> {
         return Ok(0);
     }
 
-    let body = std::fs::read_to_string(&plan)
-        .with_context(|| format!("reading {}", plan.display()))?;
+    let body =
+        std::fs::read_to_string(&plan).with_context(|| format!("reading {}", plan.display()))?;
     let mut items: Vec<planner::PlanItem> = serde_json::from_str(&body)?;
     if let Some(only) = &only {
         let patterns: Vec<&str> = only
@@ -94,7 +96,11 @@ pub fn run(args: ApplyArgs) -> Result<u8> {
             .map(str::trim)
             .filter(|p| !p.is_empty())
             .collect();
-        items.retain(|item| patterns.iter().any(|p| config::glob_matches(p, &item.package_id)));
+        items.retain(|item| {
+            patterns
+                .iter()
+                .any(|p| config::glob_matches(p, &item.package_id))
+        });
         eprintln!("apply: {} item(s) match --only {only}", items.len());
     }
     let config = settings();

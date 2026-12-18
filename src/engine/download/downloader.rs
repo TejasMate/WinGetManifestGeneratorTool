@@ -194,7 +194,10 @@ impl Downloader {
 
             if let Err(err) = res.error_for_status_ref() {
                 return Err(HttpStatusError {
-                    url: err.url().map(|url| url.as_str().to_owned()).unwrap_or_default(),
+                    url: err
+                        .url()
+                        .map(|url| url.as_str().to_owned())
+                        .unwrap_or_default(),
                     status: err.status().unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
                 }
                 .into());
@@ -239,8 +242,8 @@ impl Downloader {
             )?),
         };
 
-        let progress = multi_progress
-            .add(progress_bar.with_message(format!("Downloading {download}")));
+        let progress =
+            multi_progress.add(progress_bar.with_message(format!("Downloading {download}")));
 
         // Create a temporary file
         let temp_file = tempfile::tempfile()?;

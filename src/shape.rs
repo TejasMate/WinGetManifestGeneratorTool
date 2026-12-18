@@ -114,7 +114,11 @@ pub fn find_installer_manifest(dir: &Path) -> Option<PathBuf> {
             }
         } else if path
             .file_name()
-            .map(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".installer.yaml"))
+            .map(|name| {
+                name.to_string_lossy()
+                    .to_ascii_lowercase()
+                    .ends_with(".installer.yaml")
+            })
             .unwrap_or(false)
         {
             return Some(path);
@@ -127,7 +131,8 @@ pub fn find_installer_manifest(dir: &Path) -> Option<PathBuf> {
 /// same shape; `Ok(Some(why))`: hold for review; `Err`: could not compare.
 pub fn check(current_manifest: &Path, generated_manifest: &Path) -> Result<Option<String>, String> {
     let read = |path: &Path| -> Result<Vec<Installer>, String> {
-        let text = std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
         crate::manifest::parse(&text).map_err(|error| format!("{}: {error}", path.display()))
     };
     let current = shape_of(&read(current_manifest)?);
@@ -179,7 +184,10 @@ mod tests {
     fn nested_type_counts_and_unstated_scope_is_not_compared() {
         let old = shape_of(&[installer("x64", "zip", Some("portable"), None)]);
         let new = shape_of(&[installer("x64", "zip", Some("exe"), Some("user"))]);
-        assert_eq!(changes(&old, &new), vec!["installer type zip/portable -> zip/exe".to_string()]);
+        assert_eq!(
+            changes(&old, &new),
+            vec!["installer type zip/portable -> zip/exe".to_string()]
+        );
     }
 
     #[test]
@@ -192,8 +200,15 @@ mod tests {
         }
         std::fs::create_dir_all(base.join("Beta/2.0")).unwrap();
         let found = newest_installer_manifest(&root, "Foo.Bar").unwrap();
-        assert!(found.ends_with("1.10.0/Foo.Bar.installer.yaml"), "{}", found.display());
-        assert_eq!(find_installer_manifest(&base).map(|p| p.is_file()), Some(true));
+        assert!(
+            found.ends_with("1.10.0/Foo.Bar.installer.yaml"),
+            "{}",
+            found.display()
+        );
+        assert_eq!(
+            find_installer_manifest(&base).map(|p| p.is_file()),
+            Some(true)
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

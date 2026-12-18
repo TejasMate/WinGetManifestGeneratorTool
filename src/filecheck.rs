@@ -49,7 +49,9 @@ pub fn remote_size(url: &str) -> Result<Option<u64>, String> {
                     .filter(|length| *length > 1)
             }))
         }
-        Err(crate::http::Error::Status(code, _)) => Err(format!("file not available ({code}): {url}")),
+        Err(crate::http::Error::Status(code, _)) => {
+            Err(format!("file not available ({code}): {url}"))
+        }
         Err(error) => Err(format!("cannot reach {url}: {error}")),
     }
 }
@@ -87,7 +89,9 @@ pub fn check(
             .cloned()
             .unwrap_or((0, String::new()));
         if !api_state.is_empty() && api_state != "uploaded" {
-            return Err(format!("asset still uploading (state {api_state}): {new_url}"));
+            return Err(format!(
+                "asset still uploading (state {api_state}): {new_url}"
+            ));
         }
         let new_size = remote_size(new_url)?
             .or((api_size > 0).then_some(api_size))
@@ -124,7 +128,11 @@ pub fn sniff_type(url: &str) -> Option<&'static str> {
         .call()
         .ok()?;
     let mut head = Vec::new();
-    response.into_reader().take(2 * 1024 * 1024).read_to_end(&mut head).ok()?;
+    response
+        .into_reader()
+        .take(2 * 1024 * 1024)
+        .read_to_end(&mut head)
+        .ok()?;
     Some(classify(&head))
 }
 
@@ -134,7 +142,10 @@ pub fn classify(head: &[u8]) -> &'static str {
     if head.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
         "msi"
     } else if head.starts_with(b"PK\x03\x04") {
-        if contains(b"AppxManifest.xml") || contains(b"AppxBlockMap.xml") || contains(b"AppxBundleManifest") {
+        if contains(b"AppxManifest.xml")
+            || contains(b"AppxBlockMap.xml")
+            || contains(b"AppxBundleManifest")
+        {
             "msix"
         } else {
             "zip"
@@ -189,12 +200,18 @@ mod tests {
         assert_eq!(classify(&msi), "msi");
         assert_eq!(classify(b"PK\x03\x04....AppxManifest.xml"), "msix");
         assert_eq!(classify(b"PK\x03\x04....readme.txt"), "zip");
-        assert_eq!(classify(b"MZ....This installation was built with Inno Setup."), "inno");
+        assert_eq!(
+            classify(b"MZ....This installation was built with Inno Setup."),
+            "inno"
+        );
         assert_eq!(classify(b"MZ........NullsoftInst...."), "nullsoft");
         assert_eq!(classify(b"MZ.....wixburn..."), "burn");
         assert_eq!(classify(b"MZ.....nothing"), "exe");
         // Known and different: a change. Unclear: never.
-        assert_eq!(type_change(Some("inno"), "nullsoft"), Some(("inno".into(), "nullsoft".into())));
+        assert_eq!(
+            type_change(Some("inno"), "nullsoft"),
+            Some(("inno".into(), "nullsoft".into()))
+        );
         assert_eq!(type_change(Some("wix"), "msi"), None);
         assert_eq!(type_change(Some("inno"), "exe"), None);
         assert_eq!(type_change(Some("exe"), "inno"), None);
@@ -205,9 +222,24 @@ mod tests {
     #[ignore]
     fn live_sniff_known_installers() {
         // Inno (Git for Windows), NSIS (Notepad++), MSI (GitHub CLI).
-        assert_eq!(sniff_type("https://github.com/git-for-windows/git/releases/download/v2.47.0.windows.1/Git-2.47.0-64-bit.exe"), Some("inno"));
-        assert_eq!(sniff_type("https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.7/npp.8.7.Installer.x64.exe"), Some("nullsoft"));
-        assert_eq!(sniff_type("https://github.com/cli/cli/releases/download/v2.40.0/gh_2.40.0_windows_amd64.msi"), Some("msi"));
+        assert_eq!(
+            sniff_type(
+                "https://github.com/git-for-windows/git/releases/download/v2.47.0.windows.1/Git-2.47.0-64-bit.exe"
+            ),
+            Some("inno")
+        );
+        assert_eq!(
+            sniff_type(
+                "https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.7/npp.8.7.Installer.x64.exe"
+            ),
+            Some("nullsoft")
+        );
+        assert_eq!(
+            sniff_type(
+                "https://github.com/cli/cli/releases/download/v2.40.0/gh_2.40.0_windows_amd64.msi"
+            ),
+            Some("msi")
+        );
     }
 
     #[test]
@@ -229,6 +261,8 @@ mod tests {
         )
         .unwrap();
         assert!(size.unwrap_or(0) > 1_000_000, "{size:?}");
-        assert!(remote_size("https://github.com/cli/cli/releases/download/v0.0.0/nope.msi").is_err());
+        assert!(
+            remote_size("https://github.com/cli/cli/releases/download/v0.0.0/nope.msi").is_err()
+        );
     }
 }

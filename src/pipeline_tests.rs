@@ -57,13 +57,53 @@ fn offline_pipeline_from_manifests_to_plan() {
     let gh = "https://github.com";
 
     // One repository with an app and a CLI (tags v1.1.0 and v1.2.0-cli).
-    manifest(&root, "Foo.App", "1.0.0", &[("x64", &format!("{gh}/foo/app/releases/download/v1.0.0/App-1.0.0-x64.msi"))]);
-    manifest(&root, "Foo.AppCli", "1.1.0", &[("x64", &format!("{gh}/foo/app/releases/download/v1.1.0-cli/app-cli-1.1.0-x64.msi"))]);
+    manifest(
+        &root,
+        "Foo.App",
+        "1.0.0",
+        &[(
+            "x64",
+            &format!("{gh}/foo/app/releases/download/v1.0.0/App-1.0.0-x64.msi"),
+        )],
+    );
+    manifest(
+        &root,
+        "Foo.AppCli",
+        "1.1.0",
+        &[(
+            "x64",
+            &format!("{gh}/foo/app/releases/download/v1.1.0-cli/app-cli-1.1.0-x64.msi"),
+        )],
+    );
     // A package that names its major line, in a repository with newer majors.
-    manifest(&root, "Sap.Line.17", "17.0.9", &[("x64", &format!("{gh}/sap/line/releases/download/line-17.0.9/line-17.0.9-x64.msi"))]);
+    manifest(
+        &root,
+        "Sap.Line.17",
+        "17.0.9",
+        &[(
+            "x64",
+            &format!("{gh}/sap/line/releases/download/line-17.0.9/line-17.0.9-x64.msi"),
+        )],
+    );
     // Up to date, and a deleted repository.
-    manifest(&root, "Baz.Done", "2.0", &[("x64", &format!("{gh}/baz/done/releases/download/v2.0/done-2.0.msi"))]);
-    manifest(&root, "Qux.Gone", "0.1", &[("x64", &format!("{gh}/qux/gone/releases/download/v0.1/gone-0.1.msi"))]);
+    manifest(
+        &root,
+        "Baz.Done",
+        "2.0",
+        &[(
+            "x64",
+            &format!("{gh}/baz/done/releases/download/v2.0/done-2.0.msi"),
+        )],
+    );
+    manifest(
+        &root,
+        "Qux.Gone",
+        "0.1",
+        &[(
+            "x64",
+            &format!("{gh}/qux/gone/releases/download/v0.1/gone-0.1.msi"),
+        )],
+    );
 
     // 1. Index (a plain folder, so the walk is used instead of git).
     let packages = crate::index::scan(&root.join("manifests")).unwrap();
@@ -73,8 +113,24 @@ fn offline_pipeline_from_manifests_to_plan() {
     state.save_index(&packages).unwrap();
 
     // 2. Saved tag lists, as a sweep would have stored them.
-    record(&state, "foo/app", &["v1.0.0", "v1.1.0", "v1.1.0-cli", "v1.2.0-cli", "v2.0.0-beta.1"], false);
-    record(&state, "sap/line", &["line-17.0.9", "line-17.0.10", "line-21.0.2"], false);
+    record(
+        &state,
+        "foo/app",
+        &[
+            "v1.0.0",
+            "v1.1.0",
+            "v1.1.0-cli",
+            "v1.2.0-cli",
+            "v2.0.0-beta.1",
+        ],
+        false,
+    );
+    record(
+        &state,
+        "sap/line",
+        &["line-17.0.9", "line-17.0.10", "line-21.0.2"],
+        false,
+    );
     record(&state, "baz/done", &["v2.0", "v1.9"], false);
     record(&state, "qux/gone", &[], true);
 
@@ -92,9 +148,18 @@ fn offline_pipeline_from_manifests_to_plan() {
     let stage = |id: &str| rows[id]["Stage"].clone();
     let picked = |id: &str| rows[id]["UpstreamTag"].clone();
     assert_eq!(rows.len(), 5, "no package is dropped");
-    assert_eq!((stage("Foo.App"), picked("Foo.App")), ("behind".into(), "v1.1.0".into()));
-    assert_eq!((stage("Foo.AppCli"), picked("Foo.AppCli")), ("behind".into(), "v1.2.0-cli".into()));
-    assert_eq!((stage("Sap.Line.17"), picked("Sap.Line.17")), ("behind".into(), "line-17.0.10".into()));
+    assert_eq!(
+        (stage("Foo.App"), picked("Foo.App")),
+        ("behind".into(), "v1.1.0".into())
+    );
+    assert_eq!(
+        (stage("Foo.AppCli"), picked("Foo.AppCli")),
+        ("behind".into(), "v1.2.0-cli".into())
+    );
+    assert_eq!(
+        (stage("Sap.Line.17"), picked("Sap.Line.17")),
+        ("behind".into(), "line-17.0.10".into())
+    );
     assert_eq!(stage("Baz.Done"), "up-to-date");
     assert_eq!(stage("Qux.Gone"), "fetch");
 
@@ -120,12 +185,16 @@ fn offline_pipeline_from_manifests_to_plan() {
     );
     fixed.insert(
         "foo/app@v1.2.0-cli".to_string(),
-        release(&[&format!("{gh}/foo/app/releases/download/v1.2.0-cli/app-cli-1.2.0-x64.msi")]),
+        release(&[&format!(
+            "{gh}/foo/app/releases/download/v1.2.0-cli/app-cli-1.2.0-x64.msi"
+        )]),
     );
     // The line-17 release lacks a Windows installer: must be skipped.
     fixed.insert(
         "sap/line@line-17.0.10".to_string(),
-        release(&[&format!("{gh}/sap/line/releases/download/line-17.0.10/line-17.0.10-linux.tar.gz")]),
+        release(&[&format!(
+            "{gh}/sap/line/releases/download/line-17.0.10/line-17.0.10-linux.tar.gz"
+        )]),
     );
     let current = packages
         .iter()
@@ -133,7 +202,10 @@ fn offline_pipeline_from_manifests_to_plan() {
             let text = std::fs::read_to_string(&package.manifest_path).unwrap();
             (
                 package.package_id.to_ascii_lowercase(),
-                (package.winget_version.clone(), crate::assets::parse_current(&text)),
+                (
+                    package.winget_version.clone(),
+                    crate::assets::parse_current(&text),
+                ),
             )
         })
         .collect();
@@ -168,10 +240,18 @@ fn offline_pipeline_from_manifests_to_plan() {
     );
     let item = |id: &str| items.iter().find(|item| item.package_id == id).unwrap();
     assert_eq!(item("Foo.App").version, "1.1.0");
-    assert_eq!(item("Foo.App").urls, vec![format!("{gh}/foo/app/releases/download/v1.1.0/App-1.1.0-x64.msi")]);
+    assert_eq!(
+        item("Foo.App").urls,
+        vec![format!(
+            "{gh}/foo/app/releases/download/v1.1.0/App-1.1.0-x64.msi"
+        )]
+    );
     assert_eq!(item("Foo.AppCli").version, "1.2.0");
     assert!(item("Foo.App").checks.as_ref().unwrap().complete());
-    let sap = skipped.iter().find(|row| row.package_id == "Sap.Line.17").unwrap();
+    let sap = skipped
+        .iter()
+        .find(|row| row.package_id == "Sap.Line.17")
+        .unwrap();
     assert!(sap.reason.starts_with("assets:"), "{}", sap.reason);
 
     drop(state);

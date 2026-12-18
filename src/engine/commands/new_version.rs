@@ -38,8 +38,7 @@ use crate::engine::{
     },
     manifests::{Manifests, Url, print_changes},
     prompts::{
-        check_prompt, confirm_prompt, list_prompt, optional_prompt, radio_prompt,
-        required_prompt,
+        check_prompt, confirm_prompt, list_prompt, optional_prompt, radio_prompt, required_prompt,
     },
     terminal::success,
     token::TokenManager,
@@ -49,7 +48,10 @@ use crate::engine::{
 #[derive(Parser)]
 #[command(about = "Create a new package from scratch")]
 pub struct NewVersion {
-    #[arg(value_name = "PACKAGE_IDENTIFIER", help = "The package's unique identifier")]
+    #[arg(
+        value_name = "PACKAGE_IDENTIFIER",
+        help = "The package's unique identifier"
+    )]
     identifier: Option<PackageIdentifier>,
 
     #[arg(short = 'v', long = "version", help = "The package's version")]
@@ -110,7 +112,10 @@ pub struct NewVersion {
     )]
     concurrent_downloads: NonZeroUsize,
 
-    #[arg(long, help = "List of issues that adding this package or version would resolve")]
+    #[arg(
+        long,
+        help = "List of issues that adding this package or version would resolve"
+    )]
     resolves: Vec<NonZeroU32>,
 
     #[arg(short, long, help = "Automatically submit a pull request")]
@@ -122,7 +127,11 @@ pub struct NewVersion {
     #[arg(long, conflicts_with_all = ["submit", "exit", "dry_run"], help = "Open generated manifests in $VISUAL/$EDITOR before submitting")]
     edit: bool,
 
-    #[arg(long, env = "PKGSCOUT_CREATED_WITH", help = "Name of external tool that invoked PkgScout")]
+    #[arg(
+        long,
+        env = "PKGSCOUT_CREATED_WITH",
+        help = "Name of external tool that invoked PkgScout"
+    )]
     created_with: Option<String>,
 
     #[arg(
@@ -151,7 +160,13 @@ pub struct NewVersion {
     #[arg(long, env, help = "Skip checking for existing pull requests")]
     skip_pr_check: bool,
 
-    #[arg(short, long, env = "GITHUB_TOKEN", hide_env_values = true, help = "GitHub personal access token with the `public_repo` scope")]
+    #[arg(
+        short,
+        long,
+        env = "GITHUB_TOKEN",
+        hide_env_values = true,
+        help = "GitHub personal access token with the `public_repo` scope"
+    )]
     token: Option<SecretString>,
 }
 
@@ -179,7 +194,11 @@ impl NewVersion {
         if urls.is_empty() {
             while urls.len() < 1024 {
                 let position = urls.len() + 1;
-                let suffix = if urls.is_empty() { "" } else { " (leave empty to finish)" };
+                let suffix = if urls.is_empty() {
+                    ""
+                } else {
+                    " (leave empty to finish)"
+                };
                 let mut stderr = io::stderr().lock();
                 write!(stderr, "Installer URL #{position}{suffix}: ")?;
                 stderr.flush()?;

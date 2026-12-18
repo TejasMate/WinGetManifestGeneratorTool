@@ -115,20 +115,24 @@ fn validate_manifest_yaml(file_name: &str, content: &str) -> Result<()> {
         .map_err(|err| color_eyre::eyre::eyre!("{file_name}: invalid YAML manifest: {err}"))?;
     match generic.r#type {
         ManifestType::Installer => {
-            serde_yaml::from_str::<InstallerManifest>(content)
-                .map_err(|err| color_eyre::eyre::eyre!("{file_name}: invalid installer manifest: {err}"))?;
+            serde_yaml::from_str::<InstallerManifest>(content).map_err(|err| {
+                color_eyre::eyre::eyre!("{file_name}: invalid installer manifest: {err}")
+            })?;
         }
         ManifestType::DefaultLocale => {
-            serde_yaml::from_str::<DefaultLocaleManifest>(content)
-                .map_err(|err| color_eyre::eyre::eyre!("{file_name}: invalid defaultLocale manifest: {err}"))?;
+            serde_yaml::from_str::<DefaultLocaleManifest>(content).map_err(|err| {
+                color_eyre::eyre::eyre!("{file_name}: invalid defaultLocale manifest: {err}")
+            })?;
         }
         ManifestType::Locale => {
-            serde_yaml::from_str::<LocaleManifest>(content)
-                .map_err(|err| color_eyre::eyre::eyre!("{file_name}: invalid locale manifest: {err}"))?;
+            serde_yaml::from_str::<LocaleManifest>(content).map_err(|err| {
+                color_eyre::eyre::eyre!("{file_name}: invalid locale manifest: {err}")
+            })?;
         }
         ManifestType::Version => {
-            serde_yaml::from_str::<VersionManifest>(content)
-                .map_err(|err| color_eyre::eyre::eyre!("{file_name}: invalid version manifest: {err}"))?;
+            serde_yaml::from_str::<VersionManifest>(content).map_err(|err| {
+                color_eyre::eyre::eyre!("{file_name}: invalid version manifest: {err}")
+            })?;
         }
     }
     Ok(())

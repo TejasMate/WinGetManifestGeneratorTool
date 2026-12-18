@@ -32,19 +32,39 @@ use crate::engine::{
 };
 
 #[derive(Parser)]
-#[command(about = "Merges changes from the upstream repository (microsoft/winget-pkgs by default) into the fork repository")]
+#[command(
+    about = "Merges changes from the upstream repository (microsoft/winget-pkgs by default) into the fork repository"
+)]
 #[clap(visible_aliases = ["sync-fork", "merge-upstream"])]
 pub struct SyncFork {
-    #[arg(long, value_name = "OWNER/NAME", help = "The fork to sync, if it is not `<you>/<upstream name>`, e.g. a renamed fork or one owned by an organization")]
+    #[arg(
+        long,
+        value_name = "OWNER/NAME",
+        help = "The fork to sync, if it is not `<you>/<upstream name>`, e.g. a renamed fork or one owned by an organization"
+    )]
     fork: Option<Repository>,
 
-    #[arg(long, env = "PKGSCOUT_FORK_OWNER", value_name = "OWNER", help = "The owner of the fork, if it is not the authenticated user. Ignored when --fork is given")]
+    #[arg(
+        long,
+        env = "PKGSCOUT_FORK_OWNER",
+        value_name = "OWNER",
+        help = "The owner of the fork, if it is not the authenticated user. Ignored when --fork is given"
+    )]
     fork_owner: Option<String>,
 
-    #[arg(long, help = "The branch to sync. Without this, the fork's default branch is synced with upstream's default branch. With it, the branch is synced with upstream's branch of the same name")]
+    #[arg(
+        long,
+        help = "The branch to sync. Without this, the fork's default branch is synced with upstream's default branch. With it, the branch is synced with upstream's branch of the same name"
+    )]
     branch: Option<String>,
 
-    #[arg(short, long, env = "GITHUB_TOKEN", hide_env_values = true, help = "GitHub personal access token with the `public_repo` scope")]
+    #[arg(
+        short,
+        long,
+        env = "GITHUB_TOKEN",
+        hide_env_values = true,
+        help = "GitHub personal access token with the `public_repo` scope"
+    )]
     token: Option<SecretString>,
 }
 

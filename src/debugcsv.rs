@@ -53,10 +53,15 @@ pub fn load_plan_results(plan_dir: &Path) -> HashMap<String, (String, String)> {
     {
         for item in items {
             let detail = match &item.checks {
-                Some(checks) => format!("{} -> {} assets {}", item.tag, item.version, checks.assets),
+                Some(checks) => {
+                    format!("{} -> {} assets {}", item.tag, item.version, checks.assets)
+                }
                 None => format!("{} -> {} (unchecked, no --urls)", item.tag, item.version),
             };
-            results.insert(item.package_id.to_ascii_lowercase(), ("planned".to_string(), detail));
+            results.insert(
+                item.package_id.to_ascii_lowercase(),
+                ("planned".to_string(), detail),
+            );
         }
     }
     if let Ok(mut reader) = csv::Reader::from_path(plan_dir.join("skipped.csv")) {
@@ -64,7 +69,11 @@ pub fn load_plan_results(plan_dir: &Path) -> HashMap<String, (String, String)> {
             let package_id = row.get(0).unwrap_or_default().to_ascii_lowercase();
             let reason = row.get(3).unwrap_or_default().to_string();
             // Not checked yet (per-run limit): not a skip.
-            let status = if reason.starts_with("deferred") { "deferred" } else { "skipped" };
+            let status = if reason.starts_with("deferred") {
+                "deferred"
+            } else {
+                "skipped"
+            };
             results.insert(package_id, (status.to_string(), reason));
         }
     }
@@ -90,7 +99,11 @@ pub fn write(
 ) -> Result<(usize, Vec<(String, usize)>)> {
     let repos = state.repo_state()?;
     let fetch_info = state.repo_fetch_info()?;
-    let vanity: HashSet<String> = state.vanity_packages().unwrap_or_default().into_iter().collect();
+    let vanity: HashSet<String> = state
+        .vanity_packages()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
     let plan = load_plan_results(plan_dir);
     // Saved by the plan (no network here).
     let repo_info = state.repo_infos(f64::MAX);
@@ -100,7 +113,10 @@ pub fn write(
     let mut per_repo: HashMap<&str, Vec<&PackageRef>> = HashMap::new();
     for package in packages {
         if !package.github_repo.is_empty() {
-            per_repo.entry(package.github_repo.as_str()).or_default().push(package);
+            per_repo
+                .entry(package.github_repo.as_str())
+                .or_default()
+                .push(package);
         }
     }
 
@@ -148,16 +164,34 @@ pub fn write(
         } else if kind != "none" {
             let key = format!("extra:{lower}:{}", package.extra_source);
             let value = state.get_meta(&key).ok().flatten();
-            let at = state.get_meta(&format!("{key}:at")).ok().flatten().unwrap_or_default();
+            let at = state
+                .get_meta(&format!("{key}:at"))
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             (
-                value.clone().filter(|v| !v.is_empty()).into_iter().collect(),
-                if value.is_some() { "extra-source".to_string() } else { String::new() },
+                value
+                    .clone()
+                    .filter(|v| !v.is_empty())
+                    .into_iter()
+                    .collect(),
+                if value.is_some() {
+                    "extra-source".to_string()
+                } else {
+                    String::new()
+                },
                 String::new(),
                 at,
                 value.is_some(),
             )
         } else {
-            (Vec::new(), String::new(), String::new(), String::new(), false)
+            (
+                Vec::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                false,
+            )
         };
 
         let raw_best = max_version(tags.iter().map(String::as_str)).unwrap_or_default();
@@ -170,8 +204,12 @@ pub fn write(
                     > 1
             })
             .unwrap_or(false);
-        let learn_tags = crate::alltags::for_learning(stored_tags.get(&package.github_repo.to_ascii_lowercase()), &tags);
-        let pattern = crate::patterns::learn_for(&package.package_id, &package.versions, &learn_tags);
+        let learn_tags = crate::alltags::for_learning(
+            stored_tags.get(&package.github_repo.to_ascii_lowercase()),
+            &tags,
+        );
+        let pattern =
+            crate::patterns::learn_for(&package.package_id, &package.versions, &learn_tags);
         let decision = tagpick::pick_with_pattern(
             &tags,
             &package.package_id,
@@ -182,10 +220,17 @@ pub fn write(
         let pattern_review = decision.review.clone();
         let picked = decision.pick;
 
-        let (tag_filter, behind, mut stage, mut reason): (String, String, &str, String) = if kind == "none" {
+        let (tag_filter, behind, mut stage, mut reason): (String, String, &str, String) = if kind
+            == "none"
+        {
             ("".into(), "".into(), "index", "no supported source (GitHub, GitLab, Gitea/Forgejo, Bitbucket, SourceForge, SourceHut, latest.yml)".to_string())
         } else if !swept {
-            ("".into(), "unknown".into(), "index", "not checked yet: run sweep".to_string())
+            (
+                "".into(),
+                "unknown".into(),
+                "index",
+                "not checked yet: run sweep".to_string(),
+            )
         } else if tags.is_empty() {
             let why = if !fetch_error.is_empty() {
                 fetch_error.clone()
@@ -198,11 +243,26 @@ pub fn write(
             };
             ("".into(), "unknown".into(), "fetch", why)
         } else if picked.is_some() {
-            ("pass".into(), "yes".into(), "behind", "newer upstream version".to_string())
+            (
+                "pass".into(),
+                "yes".into(),
+                "behind",
+                "newer upstream version".to_string(),
+            )
         } else if !is_newer(&raw_best, &package.winget_version) {
-            ("up-to-date".into(), "no".into(), "up-to-date", "WinGet already has the newest upstream version".to_string())
+            (
+                "up-to-date".into(),
+                "no".into(),
+                "up-to-date",
+                "WinGet already has the newest upstream version".to_string(),
+            )
         } else {
-            let verdict = match tagpick::judge(&raw_best, &package.package_id, &package.winget_version, siblings_differ) {
+            let verdict = match tagpick::judge(
+                &raw_best,
+                &package.package_id,
+                &package.winget_version,
+                siblings_differ,
+            ) {
                 Err(why) => format!("{why:?}"),
                 Ok(_) => "Other".to_string(),
             };
@@ -247,7 +307,8 @@ pub fn write(
                 reason = "ready for apply".to_string();
             } else if plan_status == "deferred" {
                 stage = "deferred";
-                reason = "behind upstream; not checked yet (per-run limit), a later run checks it".to_string();
+                reason = "behind upstream; not checked yet (per-run limit), a later run checks it"
+                    .to_string();
             } else {
                 stage = "plan-skipped";
                 reason = plan_detail.clone();
@@ -267,7 +328,11 @@ pub fn write(
             kind.as_str(),
             package.github_repo.as_str(),
             extra_url.as_str(),
-            &if in_repo > 0 { in_repo.to_string() } else { String::new() },
+            &if in_repo > 0 {
+                in_repo.to_string()
+            } else {
+                String::new()
+            },
             fetch_source.as_str(),
             fetch_error.as_str(),
             checked_at.as_str(),
@@ -277,13 +342,19 @@ pub fn write(
             picked_version.as_str(),
             behind.as_str(),
             tag_filter.as_str(),
-            if vanity.contains(&lower) { "true" } else { "false" },
+            if vanity.contains(&lower) {
+                "true"
+            } else {
+                "false"
+            },
             plan_status.as_str(),
             plan_detail.as_str(),
             stage,
             reason.as_str(),
-            info.map(|i| if i.archived { "true" } else { "false" }).unwrap_or(""),
-            info.and_then(|i| i.moved_to(&package.github_repo)).unwrap_or(""),
+            info.map(|i| if i.archived { "true" } else { "false" })
+                .unwrap_or(""),
+            info.and_then(|i| i.moved_to(&package.github_repo))
+                .unwrap_or(""),
             &info.map(|i| i.stars.to_string()).unwrap_or_default(),
             &pattern.as_ref().map(|p| p.describe()).unwrap_or_default(),
             &match (&pattern, tags.is_empty()) {
@@ -378,4 +449,3 @@ for (const id of ["q", "stage", "cols"]) document.getElementById(id).addEventLis
 render();
 </script></body></html>
 "##;
-

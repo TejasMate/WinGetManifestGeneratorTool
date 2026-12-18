@@ -42,10 +42,19 @@ pub struct RemoveDeadVersions {
     #[arg(long, help = "Check versions greater than a given version")]
     after: Option<PackageVersion>,
 
-    #[arg(long, hide = true, help = "Use the per-minute rate limit, potentially hitting the hourly rate limit in 7.5 minutes")]
+    #[arg(
+        long,
+        hide = true,
+        help = "Use the per-minute rate limit, potentially hitting the hourly rate limit in 7.5 minutes"
+    )]
     fast: bool,
 
-    #[arg(long, hide = true, env = "CI", help = "Automatically create pull requests to remove dead versions without prompting")]
+    #[arg(
+        long,
+        hide = true,
+        env = "CI",
+        help = "Automatically create pull requests to remove dead versions without prompting"
+    )]
     auto: bool,
 
     #[arg(
@@ -56,7 +65,13 @@ pub struct RemoveDeadVersions {
     )]
     concurrent: NonZeroUsize,
 
-    #[arg(short, long, env = "GITHUB_TOKEN", hide_env_values = true, help = "GitHub personal access token with the `public_repo` scope")]
+    #[arg(
+        short,
+        long,
+        env = "GITHUB_TOKEN",
+        hide_env_values = true,
+        help = "GitHub personal access token with the `public_repo` scope"
+    )]
     token: Option<SecretString>,
 }
 

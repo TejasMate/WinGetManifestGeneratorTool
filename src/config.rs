@@ -186,7 +186,11 @@ pub struct CoverageConfig {
 
 impl Default for CoverageConfig {
     fn default() -> Self {
-        Self { days: 120.0, automated_prs: 100, automated_packages: 30 }
+        Self {
+            days: 120.0,
+            automated_prs: 100,
+            automated_packages: 30,
+        }
     }
 }
 
@@ -322,17 +326,32 @@ impl Config {
             )),
             None => out.push_str(&format!("target repo   : {}\n", self.target_repo)),
         }
-        let env_set = context.token_from_env.is_some_and(|value| !value.trim().is_empty());
+        let env_set = context
+            .token_from_env
+            .is_some_and(|value| !value.trim().is_empty());
         let token = if env_set {
             format!("set in {}", self.token_env)
         } else if context.token_in_store {
-            format!("{} not set; using the token in the credential store", self.token_env)
+            format!(
+                "{} not set; using the token in the credential store",
+                self.token_env
+            )
         } else {
-            format!("not set ({} is empty and the credential store has none)", self.token_env)
+            format!(
+                "not set ({} is empty and the credential store has none)",
+                self.token_env
+            )
         };
         out.push_str(&format!("token         : {token}\n"));
-        match (std::env::var("PKGSCOUT_MY_LOGIN").ok().filter(|v| !v.trim().is_empty()), &self.my_login) {
-            (Some(login), _) => out.push_str(&format!("my login      : {login} (PKGSCOUT_MY_LOGIN)\n")),
+        match (
+            std::env::var("PKGSCOUT_MY_LOGIN")
+                .ok()
+                .filter(|v| !v.trim().is_empty()),
+            &self.my_login,
+        ) {
+            (Some(login), _) => {
+                out.push_str(&format!("my login      : {login} (PKGSCOUT_MY_LOGIN)\n"))
+            }
             (None, Some(login)) => out.push_str(&format!("my login      : {login}\n")),
             (None, None) => out.push_str("my login      : not set\n"),
         }
@@ -384,11 +403,17 @@ mod tests {
             "[[skip]]\nid = \"BtbN.FFmpeg.*\"\nreason = \"hand-maintained\"\n\n[[skip]]\nid = \"Foo.Bar\"\nreason = \"publisher bot\"\n",
         )
         .unwrap();
-        assert_eq!(config.skip_reason("btbn.ffmpeg.GPL.7.1"), Some("hand-maintained"));
+        assert_eq!(
+            config.skip_reason("btbn.ffmpeg.GPL.7.1"),
+            Some("hand-maintained")
+        );
         assert_eq!(config.skip_reason("Foo.Bar"), Some("publisher bot"));
         assert_eq!(config.skip_reason("Foo.BarBaz"), None);
         assert!(glob_matches("*.Beta", "Mozilla.Firefox.Beta"));
-        assert!(glob_matches("Microsoft.*.Preview", "Microsoft.Edge.Preview"));
+        assert!(glob_matches(
+            "Microsoft.*.Preview",
+            "Microsoft.Edge.Preview"
+        ));
         assert!(!glob_matches("Microsoft.*.Preview", "Microsoft.Edge"));
     }
 
@@ -430,7 +455,10 @@ mod tests {
         assert!(text.contains("set in GITHUB_TOKEN"));
         assert!(!text.contains("ghp_secretvalue"));
         assert!(text.contains("parallel = 7"));
-        assert!(text.contains("rest_delay_ms = 750"), "defaults are filled in:\n{text}");
+        assert!(
+            text.contains("rest_delay_ms = 750"),
+            "defaults are filled in:\n{text}"
+        );
     }
 
     #[test]

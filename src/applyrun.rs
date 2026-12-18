@@ -16,12 +16,12 @@
 //! - After a submission, your older open PRs for the package are closed
 //!   with a comment pointing at the new one (`apply.close_superseded`).
 
-use crate::planner::PlanItem;
 use crate::engine::{
     commands::update_version::{PreparedUpdate, UpdateVersion},
     github::{self, client::GitHub},
     token::TokenManager,
 };
+use crate::planner::PlanItem;
 use crate::state::State;
 use anyhow::Result;
 use futures_util::stream::{self, StreamExt};
@@ -204,7 +204,12 @@ pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Resul
                 eprintln!("apply: limit of {} item(s) reached", engine_runs);
                 break;
             }
-            let label = format!("[{}/{total}] {} {}", index + 1, item.package_id, item.version);
+            let label = format!(
+                "[{}/{total}] {} {}",
+                index + 1,
+                item.package_id,
+                item.version
+            );
             if should_skip_by_history(item, state, options, &label, &mut summary) {
                 continue;
             }
@@ -216,7 +221,14 @@ pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Resul
                 match init_github(&rt, options.token, options.target_repo) {
                     Ok(client) => github_client = Some(client),
                     Err(detail) => {
-                        state.set_apply_result(run_id, &item.package_id, &item.version, "failed", &detail, None)?;
+                        state.set_apply_result(
+                            run_id,
+                            &item.package_id,
+                            &item.version,
+                            "failed",
+                            &detail,
+                            None,
+                        )?;
                         summary.failed += 1;
                         break;
                     }
@@ -236,7 +248,14 @@ pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Resul
                 options.target_repo,
             ) {
                 eprintln!("{label}: skip: {reason}");
-                state.set_apply_result(run_id, &item.package_id, &item.version, "skipped", &reason, None)?;
+                state.set_apply_result(
+                    run_id,
+                    &item.package_id,
+                    &item.version,
+                    "skipped",
+                    &reason,
+                    None,
+                )?;
                 summary.skipped += 1;
                 continue;
             }
@@ -265,7 +284,14 @@ pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Resul
             let _ = std::fs::remove_dir_all(&dir);
             if let Err(error) = std::fs::create_dir_all(&dir) {
                 let detail = format!("could not create {}: {error}", dir.display());
-                state.set_apply_result(run_id, &item.package_id, &item.version, "failed", &detail, None)?;
+                state.set_apply_result(
+                    run_id,
+                    &item.package_id,
+                    &item.version,
+                    "failed",
+                    &detail,
+                    None,
+                )?;
                 summary.failed += 1;
                 continue;
             }
@@ -288,7 +314,10 @@ pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Resul
         }
     }
 
-    if github_client.as_ref().is_some_and(|(_, _, used_keyring)| *used_keyring) {
+    if github_client
+        .as_ref()
+        .is_some_and(|(_, _, used_keyring)| *used_keyring)
+    {
         TokenManager::unset_default_store();
     }
 
@@ -298,9 +327,12 @@ pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Resul
         let (status, detail) = state
             .apply_result_detail(&item.package_id, &item.version)
             .unwrap_or_default();
-        summary
-            .results
-            .push((item.package_id.clone(), item.version.clone(), status, detail));
+        summary.results.push((
+            item.package_id.clone(),
+            item.version.clone(),
+            status,
+            detail,
+        ));
     }
     Ok(summary)
 }
@@ -348,7 +380,12 @@ fn apply_dry_run_concurrent(
 ) -> Result<()> {
     let mut eligible: Vec<usize> = Vec::new();
     for (index, item) in items.iter().enumerate() {
-        let label = format!("[{}/{total}] {} {}", index + 1, item.package_id, item.version);
+        let label = format!(
+            "[{}/{total}] {} {}",
+            index + 1,
+            item.package_id,
+            item.version
+        );
         if should_skip_by_history(item, state, options, &label, summary) {
             continue;
         }
@@ -365,7 +402,14 @@ fn apply_dry_run_concurrent(
             .err()
             .unwrap_or_else(|| "checks incomplete".into());
             eprintln!("{label}: skip: {reason}");
-            state.set_apply_result(run_id, &item.package_id, &item.version, "skipped", &reason, None)?;
+            state.set_apply_result(
+                run_id,
+                &item.package_id,
+                &item.version,
+                "skipped",
+                &reason,
+                None,
+            )?;
             summary.skipped += 1;
             continue;
         }
@@ -382,7 +426,14 @@ fn apply_dry_run_concurrent(
             Err(detail) => {
                 let first = &items[eligible[0]];
                 handled.push(eligible[0]);
-                state.set_apply_result(run_id, &first.package_id, &first.version, "failed", &detail, None)?;
+                state.set_apply_result(
+                    run_id,
+                    &first.package_id,
+                    &first.version,
+                    "failed",
+                    &detail,
+                    None,
+                )?;
                 summary.failed += 1;
                 return Ok(());
             }
@@ -421,10 +472,16 @@ fn apply_dry_run_concurrent(
             stream::iter(wave.iter().copied())
                 .map(|index| async move {
                     let item = &items[index];
-                    let label = format!("[{}/{total}] {} {}", index + 1, item.package_id, item.version);
+                    let label = format!(
+                        "[{}/{total}] {} {}",
+                        index + 1,
+                        item.package_id,
+                        item.version
+                    );
                     let verify_res = tokio::task::block_in_place(|| {
                         if options.settings.pr_check {
-                            pacer_ref.search(Duration::from_millis(options.settings.search_delay_ms));
+                            pacer_ref
+                                .search(Duration::from_millis(options.settings.search_delay_ms));
                         }
                         crate::candidate::verify_before_submit(
                             item,
@@ -473,7 +530,14 @@ fn apply_dry_run_concurrent(
                 _ => summary.failed += 1,
             }
             let item = &items[index];
-            state.set_apply_result(run_id, &item.package_id, &item.version, &status, &detail, None)?;
+            state.set_apply_result(
+                run_id,
+                &item.package_id,
+                &item.version,
+                &status,
+                &detail,
+                None,
+            )?;
         }
     }
     Ok(())
@@ -508,7 +572,9 @@ async fn dry_run_single_async(
         if tries > options.retries || !is_temporary_failure(&lines) {
             break;
         }
-        let wait = options.retry_wait_seconds.saturating_mul(1 << (tries - 1).min(6));
+        let wait = options
+            .retry_wait_seconds
+            .saturating_mul(1 << (tries - 1).min(6));
         eprintln!(
             "{label}: temporary failure, trying again in {wait}s ({tries}/{})",
             options.retries
@@ -528,25 +594,33 @@ async fn dry_run_single_async(
         return ("failed".into(), "generated no installer manifest".into());
     };
 
-    let shape_note = match crate::shape::newest_installer_manifest(options.repo_root, &item.package_id) {
-        Some(current) => match crate::shape::check(&current, &generated) {
-            Ok(Some(why)) => {
-                eprintln!("{label}: held: {why}");
-                return ("review".into(), why);
-            }
-            Ok(None) => "same installer types, architectures and scopes",
-            Err(error) => {
-                eprintln!("{label}: shape not checked: {error}");
-                "shape not checked (manifest unreadable)"
-            }
-        },
-        None => "shape not checked (current manifest not in the winget-pkgs clone)",
-    };
+    let shape_note =
+        match crate::shape::newest_installer_manifest(options.repo_root, &item.package_id) {
+            Some(current) => match crate::shape::check(&current, &generated) {
+                Ok(Some(why)) => {
+                    eprintln!("{label}: held: {why}");
+                    return ("review".into(), why);
+                }
+                Ok(None) => "same installer types, architectures and scopes",
+                Err(error) => {
+                    eprintln!("{label}: shape not checked: {error}");
+                    "shape not checked (manifest unreadable)"
+                }
+            },
+            None => "shape not checked (current manifest not in the winget-pkgs clone)",
+        };
 
-    ("dry-run".into(), format!("generated the manifests; {shape_note}"))
+    (
+        "dry-run".into(),
+        format!("generated the manifests; {shape_note}"),
+    )
 }
 
-fn run_retrying<T, F>(mut op: F, label: &str, options: &ApplyOptions) -> (std::result::Result<T, String>, u32)
+fn run_retrying<T, F>(
+    mut op: F,
+    label: &str,
+    options: &ApplyOptions,
+) -> (std::result::Result<T, String>, u32)
 where
     F: FnMut() -> std::result::Result<T, String>,
 {
@@ -557,7 +631,9 @@ where
         if tries > options.retries || !is_temporary_failure(&lines) {
             break;
         }
-        let wait = options.retry_wait_seconds.saturating_mul(1 << (tries - 1).min(6));
+        let wait = options
+            .retry_wait_seconds
+            .saturating_mul(1 << (tries - 1).min(6));
         eprintln!(
             "{label}: temporary failure, trying again in {wait}s ({tries}/{})",
             options.retries
@@ -633,28 +709,37 @@ fn handle_item(
 
     let Some(generated) = crate::shape::find_installer_manifest(dir) else {
         summary.failed += 1;
-        return ("failed".into(), "generated no installer manifest".into(), None);
+        return (
+            "failed".into(),
+            "generated no installer manifest".into(),
+            None,
+        );
     };
 
-    let shape_note = match crate::shape::newest_installer_manifest(options.repo_root, &item.package_id) {
-        Some(current) => match crate::shape::check(&current, &generated) {
-            Ok(Some(why)) => {
-                eprintln!("{label}: held: {why}");
-                summary.review += 1;
-                return ("review".into(), why, None);
-            }
-            Ok(None) => "same installer types, architectures and scopes",
-            Err(error) => {
-                eprintln!("{label}: shape not checked: {error}");
-                "shape not checked (manifest unreadable)"
-            }
-        },
-        None => "shape not checked (current manifest not in the winget-pkgs clone)",
-    };
+    let shape_note =
+        match crate::shape::newest_installer_manifest(options.repo_root, &item.package_id) {
+            Some(current) => match crate::shape::check(&current, &generated) {
+                Ok(Some(why)) => {
+                    eprintln!("{label}: held: {why}");
+                    summary.review += 1;
+                    return ("review".into(), why, None);
+                }
+                Ok(None) => "same installer types, architectures and scopes",
+                Err(error) => {
+                    eprintln!("{label}: shape not checked: {error}");
+                    "shape not checked (manifest unreadable)"
+                }
+            },
+            None => "shape not checked (current manifest not in the winget-pkgs clone)",
+        };
 
     if options.dry_run {
         summary.dry_run += 1;
-        return ("dry-run".into(), format!("generated the manifests; {shape_note}"), None);
+        return (
+            "dry-run".into(),
+            format!("generated the manifests; {shape_note}"),
+            None,
+        );
     }
 
     let (submit_outcome, tries) = run_retrying(
@@ -730,14 +815,23 @@ pub struct PrStatus {
 /// Turn GitHub's PR fields into one state. A PR waiting on the author
 /// (changes requested, or winget-pkgs' Needs-Author-Feedback label) and a
 /// PR whose validation failed need you; plain open ones only need time.
-pub fn summarize_pr(state: &str, merged: bool, labels: &[String], changes_requested: bool) -> String {
+pub fn summarize_pr(
+    state: &str,
+    merged: bool,
+    labels: &[String],
+    changes_requested: bool,
+) -> String {
     if merged {
         return "merged".into();
     }
     if state == "closed" {
         return "closed".into();
     }
-    let has = |needle: &str| labels.iter().any(|label| label.to_ascii_lowercase().contains(needle));
+    let has = |needle: &str| {
+        labels
+            .iter()
+            .any(|label| label.to_ascii_lowercase().contains(needle))
+    };
     if changes_requested || has("needs-author-feedback") || has("changes-requested") {
         "waiting-on-you".into()
     } else if has("validation") && (has("error") || has("failed") || has("failure")) {
@@ -769,26 +863,50 @@ pub fn fetch_pr_status(pr_url: &str, token: Option<&str>) -> anyhow::Result<PrSt
     if parts.len() < 4 || parts[2] != "pull" {
         anyhow::bail!("not a GitHub PR link: {pr_url}");
     }
-    let api = format!("https://api.github.com/repos/{}/{}/pulls/{}", parts[0], parts[1], parts[3]);
+    let api = format!(
+        "https://api.github.com/repos/{}/{}/pulls/{}",
+        parts[0], parts[1], parts[3]
+    );
     let pull = github_get(&api, token)?;
-    let state = pull.get("state").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let merged = pull.get("merged").and_then(|v| v.as_bool()).unwrap_or(false);
+    let state = pull
+        .get("state")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let merged = pull
+        .get("merged")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let labels: Vec<String> = pull
         .get("labels")
         .and_then(|v| v.as_array())
         .into_iter()
         .flatten()
-        .filter_map(|label| label.get("name").and_then(|v| v.as_str()).map(str::to_string))
+        .filter_map(|label| {
+            label
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
         .collect();
     // Latest review per reviewer: still asking for changes?
     let mut changes_requested = false;
     if state == "open"
         && let Ok(reviews) = github_get(&format!("{api}/reviews?per_page=100"), token)
     {
-        let mut latest: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        let mut latest: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
         for review in reviews.as_array().into_iter().flatten() {
-            let who = review.pointer("/user/login").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let what = review.get("state").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let who = review
+                .pointer("/user/login")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let what = review
+                .get("state")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             if what != "COMMENTED" {
                 latest.insert(who, what);
             }
@@ -824,18 +942,24 @@ pub fn refresh_status(state: &State, token: Option<&str>, json: bool) -> Result<
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     let mut attention: Vec<String> = Vec::new();
     let mut attention_json: Vec<serde_json::Value> = Vec::new();
-    let mut problem_labels: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut problem_labels: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
     for (package_id, version, url) in &prs {
         match fetch_pr_status(url, token) {
             Ok(status) => {
                 let labels = status.labels.join(", ");
                 state.set_pr_state(package_id, version, &status.state, &labels)?;
                 *counts.entry(status.state.clone()).or_default() += 1;
-                if ["waiting-on-you", "validation-failed", "closed"].contains(&status.state.as_str()) {
+                if ["waiting-on-you", "validation-failed", "closed"]
+                    .contains(&status.state.as_str())
+                {
                     for label in &status.labels {
                         *problem_labels.entry(label.clone()).or_default() += 1;
                     }
-                    attention.push(format!("  {:<18} {package_id} {version} {url} [{labels}]", status.state));
+                    attention.push(format!(
+                        "  {:<18} {package_id} {version} {url} [{labels}]",
+                        status.state
+                    ));
                     attention_json.push(serde_json::json!({
                         "package_id": package_id,
                         "version": version,
@@ -847,7 +971,10 @@ pub fn refresh_status(state: &State, token: Option<&str>, json: bool) -> Result<
             }
             Err(error) => {
                 *counts.entry("unknown".into()).or_default() += 1;
-                attention.push(format!("  {:<18} {package_id} {version} {url} ({error})", "unknown"));
+                attention.push(format!(
+                    "  {:<18} {package_id} {version} {url} ({error})",
+                    "unknown"
+                ));
                 attention_json.push(serde_json::json!({
                     "package_id": package_id,
                     "version": version,
@@ -917,20 +1044,44 @@ mod tests {
         let labels = |list: &[&str]| list.iter().map(|l| l.to_string()).collect::<Vec<_>>();
         assert_eq!(summarize_pr("closed", true, &[], false), "merged");
         assert_eq!(summarize_pr("closed", false, &[], false), "closed");
-        assert_eq!(summarize_pr("open", false, &labels(&["Needs-Author-Feedback"]), false), "waiting-on-you");
+        assert_eq!(
+            summarize_pr("open", false, &labels(&["Needs-Author-Feedback"]), false),
+            "waiting-on-you"
+        );
         assert_eq!(summarize_pr("open", false, &[], true), "waiting-on-you");
-        assert_eq!(summarize_pr("open", false, &labels(&["Validation-Installation-Error"]), false), "validation-failed");
-        assert_eq!(summarize_pr("open", false, &labels(&["Azure-Pipeline-Passed"]), false), "open");
+        assert_eq!(
+            summarize_pr(
+                "open",
+                false,
+                &labels(&["Validation-Installation-Error"]),
+                false
+            ),
+            "validation-failed"
+        );
+        assert_eq!(
+            summarize_pr("open", false, &labels(&["Azure-Pipeline-Passed"]), false),
+            "open"
+        );
     }
 
     #[test]
     fn tells_temporary_failures_apart() {
         let lines = |text: &str| vec![text.to_string()];
-        assert!(is_temporary_failure(&lines("Error: error sending request for url (https://api.github.com/graphql)")));
-        assert!(is_temporary_failure(&lines("GitHub API rate limit exceeded")));
-        assert!(is_temporary_failure(&lines("HTTP status server error (503 Service Unavailable)")));
-        assert!(!is_temporary_failure(&lines("Error: Package Foo.Bar does not exist in winget-pkgs")));
-        assert!(!is_temporary_failure(&lines("Error: unsupported file extension")));
+        assert!(is_temporary_failure(&lines(
+            "Error: error sending request for url (https://api.github.com/graphql)"
+        )));
+        assert!(is_temporary_failure(&lines(
+            "GitHub API rate limit exceeded"
+        )));
+        assert!(is_temporary_failure(&lines(
+            "HTTP status server error (503 Service Unavailable)"
+        )));
+        assert!(!is_temporary_failure(&lines(
+            "Error: Package Foo.Bar does not exist in winget-pkgs"
+        )));
+        assert!(!is_temporary_failure(&lines(
+            "Error: unsupported file extension"
+        )));
     }
 
     #[test]
@@ -1014,8 +1165,15 @@ mod tests {
             my_login: None,
         };
         // A previous run submitted B already.
-        state.set_apply_result(0, "B.Pkg", "1.1", "submitted", "", Some("u")).unwrap();
-        let summary = apply(&[item("A.Pkg", None), item("B.Pkg", None)], &state, &options).unwrap();
+        state
+            .set_apply_result(0, "B.Pkg", "1.1", "submitted", "", Some("u"))
+            .unwrap();
+        let summary = apply(
+            &[item("A.Pkg", None), item("B.Pkg", None)],
+            &state,
+            &options,
+        )
+        .unwrap();
         assert_eq!(summary.skipped, 1);
         assert_eq!(summary.already_done, 1);
         assert_eq!(state.apply_result("A.Pkg", "1.1").unwrap().0, "skipped");

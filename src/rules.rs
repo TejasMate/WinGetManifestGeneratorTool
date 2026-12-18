@@ -133,8 +133,8 @@ pub fn load_dir(dir: &Path) -> anyhow::Result<HashMap<String, Rule>> {
     let mut rules = HashMap::new();
     for file in files {
         let text = std::fs::read_to_string(&file)?;
-        let parsed: RuleFile =
-            toml::from_str(&text).map_err(|error| anyhow::anyhow!("{}: {error}", file.display()))?;
+        let parsed: RuleFile = toml::from_str(&text)
+            .map_err(|error| anyhow::anyhow!("{}: {error}", file.display()))?;
         for rule in parsed.rule {
             rules.insert(rule.id.to_ascii_lowercase(), rule);
         }
@@ -211,7 +211,9 @@ fn location(url: &str) -> Result<Option<String>, String> {
         .timeout(Duration::from_secs(30))
         .call()
         .map_err(|error| format!("{url}: {error}"))?;
-    Ok(response.header("location").map(|target| join_url(url, target)))
+    Ok(response
+        .header("location")
+        .map(|target| join_url(url, target)))
 }
 
 /// `target` made absolute against `base`.
@@ -238,10 +240,15 @@ pub fn join_url(base: &str, target: &str) -> String {
 
 /// A value at a dotted path (`a.b.0.c`) in JSON.
 pub fn json_path<'a>(value: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
-    path.split('.').filter(|part| !part.is_empty()).try_fold(value, |current, part| match current {
-        serde_json::Value::Array(items) => part.parse::<usize>().ok().and_then(|index| items.get(index)),
-        _ => current.get(part),
-    })
+    path.split('.')
+        .filter(|part| !part.is_empty())
+        .try_fold(value, |current, part| match current {
+            serde_json::Value::Array(items) => part
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| items.get(index)),
+            _ => current.get(part),
+        })
 }
 
 fn scalar(value: &serde_json::Value) -> Option<String> {
@@ -259,7 +266,9 @@ fn yaml_to_json(value: &serde_yaml::Value) -> serde_json::Value {
         Value::String(text) => serde_json::Value::String(text.clone()),
         Value::Number(number) => serde_json::Value::String(number.to_string()),
         Value::Bool(flag) => serde_json::Value::Bool(*flag),
-        Value::Sequence(items) => serde_json::Value::Array(items.iter().map(yaml_to_json).collect()),
+        Value::Sequence(items) => {
+            serde_json::Value::Array(items.iter().map(yaml_to_json).collect())
+        }
         Value::Mapping(map) => serde_json::Value::Object(
             map.iter()
                 .filter_map(|(key, value)| {
@@ -318,10 +327,14 @@ fn first_match(text: &str, regex: &Regex) -> Option<(String, BTreeMap<String, St
             named.insert(name.to_string(), value.as_str().to_string());
         }
     }
-    let version = named
-        .get("version")
-        .cloned()
-        .or_else(|| captures.iter().skip(1).flatten().next().map(|m| m.as_str().to_string()))?;
+    let version = named.get("version").cloned().or_else(|| {
+        captures
+            .iter()
+            .skip(1)
+            .flatten()
+            .next()
+            .map(|m| m.as_str().to_string())
+    })?;
     Some((version.trim().to_string(), named))
 }
 
@@ -337,9 +350,16 @@ pub fn fill(template: &str, version: &str, captures: &BTreeMap<String, String>) 
         let name = &found[1];
         let value = match name {
             "version" => Some(version.to_string()),
-            "packageVersion" => Some(captures.get("packageVersion").cloned().unwrap_or_else(|| version.to_string())),
+            "packageVersion" => Some(
+                captures
+                    .get("packageVersion")
+                    .cloned()
+                    .unwrap_or_else(|| version.to_string()),
+            ),
             other if other.starts_with("data.") => captures.get(other).cloned(),
-            other => other.strip_prefix("captures.").and_then(|key| captures.get(key).cloned()),
+            other => other
+                .strip_prefix("captures.")
+                .and_then(|key| captures.get(key).cloned()),
         };
         match value {
             Some(value) => match (found.get(2), found.get(3)) {
@@ -366,11 +386,18 @@ fn urls(rule: &Rule) -> Result<Vec<String>, String> {
 }
 
 fn regex_of(rule: &Rule) -> Result<Regex, String> {
-    compile(rule.regex.as_deref().ok_or_else(|| format!("rule {}: no regex", rule.id))?)
+    compile(
+        rule.regex
+            .as_deref()
+            .ok_or_else(|| format!("rule {}: no regex", rule.id))?,
+    )
 }
 
 fn first_url(rule: &Rule) -> Result<String, String> {
-    urls(rule)?.into_iter().next().ok_or_else(|| "no url".into())
+    urls(rule)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "no url".into())
 }
 
 /// Ask the source. Returns the version, the URLs it lists (if any) and the
@@ -428,8 +455,8 @@ fn discover(rule: &Rule) -> Result<Discovered, String> {
         "page" => {
             let url = first_url(rule)?;
             let page = get_text(&url, rule.accept.as_deref())?;
-            let (version, captures) =
-                first_match(&page, &regex_of(rule)?).ok_or_else(|| format!("{url}: regex found nothing"))?;
+            let (version, captures) = first_match(&page, &regex_of(rule)?)
+                .ok_or_else(|| format!("{url}: regex found nothing"))?;
             Ok((version, Vec::new(), captures))
         }
         "sort" => {
@@ -453,15 +480,18 @@ fn discover(rule: &Rule) -> Result<Discovered, String> {
                 let mut current = start.clone();
                 let mut hit = None;
                 for _ in 0..hops {
-                    let Some(next) = location(&current)? else { break };
+                    let Some(next) = location(&current)? else {
+                        break;
+                    };
                     if let Some(found) = first_match(&next, &regex) {
                         hit = Some((found, next));
                         break;
                     }
                     current = next;
                 }
-                let ((version, named), target) =
-                    hit.ok_or_else(|| format!("{start}: no redirect with a version within {hops} hop(s)"))?;
+                let ((version, named), target) = hit.ok_or_else(|| {
+                    format!("{start}: no redirect with a version within {hops} hop(s)")
+                })?;
                 versions.push(version);
                 found_urls.push(target);
                 if captures.is_empty() {
@@ -469,7 +499,10 @@ fn discover(rule: &Rule) -> Result<Discovered, String> {
                 }
             }
             if versions.windows(2).any(|pair| pair[0] != pair[1]) {
-                return Err(format!("redirects disagree on the version: {}", versions.join(", ")));
+                return Err(format!(
+                    "redirects disagree on the version: {}",
+                    versions.join(", ")
+                ));
             }
             Ok((versions.remove(0), found_urls, captures))
         }
@@ -477,7 +510,10 @@ fn discover(rule: &Rule) -> Result<Discovered, String> {
             let start = first_url(rule)?;
             let feed = location(&start)?.unwrap_or(start);
             let data = parse_yaml(&get_text(&feed, None)?)?;
-            let version = data.get("version").and_then(scalar).ok_or_else(|| format!("{feed}: no version"))?;
+            let version = data
+                .get("version")
+                .and_then(scalar)
+                .ok_or_else(|| format!("{feed}: no version"))?;
             let mut paths: Vec<String> = data
                 .get("files")
                 .and_then(|files| files.as_array())
@@ -494,9 +530,12 @@ fn discover(rule: &Rule) -> Result<Discovered, String> {
         }
         "tauri" => {
             let url = first_url(rule)?;
-            let data: serde_json::Value =
-                serde_json::from_str(&get_text(&url, None)?).map_err(|error| format!("{url}: {error}"))?;
-            let version = data.get("version").and_then(scalar).ok_or_else(|| format!("{url}: no version"))?;
+            let data: serde_json::Value = serde_json::from_str(&get_text(&url, None)?)
+                .map_err(|error| format!("{url}: {error}"))?;
+            let version = data
+                .get("version")
+                .and_then(scalar)
+                .ok_or_else(|| format!("{url}: no version"))?;
             let mut list = Vec::new();
             if let Some(platforms) = data.get("platforms").and_then(|p| p.as_object()) {
                 for (name, entry) in platforms {
@@ -522,15 +561,20 @@ fn discover(rule: &Rule) -> Result<Discovered, String> {
         "appinstaller" => {
             let mut version = None;
             let mut list = Vec::new();
-            let main = Regex::new(r#"(?s)<(?:\w+:)?Main(?:Package|Bundle)\b([^>]*)>"#).expect("appinstaller regex");
-            let version_attribute = Regex::new(r#"\bVersion="([^"]+)""#).expect("version attribute");
+            let main = Regex::new(r#"(?s)<(?:\w+:)?Main(?:Package|Bundle)\b([^>]*)>"#)
+                .expect("appinstaller regex");
+            let version_attribute =
+                Regex::new(r#"\bVersion="([^"]+)""#).expect("version attribute");
             let uri_attribute = Regex::new(r#"\bUri="([^"]+)""#).expect("uri attribute");
             for url in urls(rule)? {
                 let xml = get_text(&url, None)?;
-                let attributes = main.captures(&xml).ok_or_else(|| format!("{url}: no MainPackage"))?[1].to_string();
-                let attribute =
-                    |re: &Regex| re.captures(&attributes).map(|c| c[1].to_string());
-                let found = attribute(&version_attribute).ok_or_else(|| format!("{url}: no Version"))?;
+                let attributes = main
+                    .captures(&xml)
+                    .ok_or_else(|| format!("{url}: no MainPackage"))?[1]
+                    .to_string();
+                let attribute = |re: &Regex| re.captures(&attributes).map(|c| c[1].to_string());
+                let found =
+                    attribute(&version_attribute).ok_or_else(|| format!("{url}: no Version"))?;
                 if version.as_ref().is_some_and(|known| known != &found) {
                     return Err("App Installer feeds disagree on the version".into());
                 }
@@ -540,15 +584,25 @@ fn discover(rule: &Rule) -> Result<Discovered, String> {
             Ok((version.ok_or("no feed")?, list, none()))
         }
         "todesktop" => {
-            let app = rule.app_id.as_deref().ok_or("todesktop rule needs app_id")?;
+            let app = rule
+                .app_id
+                .as_deref()
+                .ok_or("todesktop rule needs app_id")?;
             let url = format!("https://download.todesktop.com/{app}/td-latest.json");
-            let data: serde_json::Value =
-                serde_json::from_str(&get_text(&url, None)?).map_err(|error| format!("{url}: {error}"))?;
-            let version = data.get("version").and_then(scalar).ok_or_else(|| format!("{url}: no version"))?;
+            let data: serde_json::Value = serde_json::from_str(&get_text(&url, None)?)
+                .map_err(|error| format!("{url}: {error}"))?;
+            let version = data
+                .get("version")
+                .and_then(scalar)
+                .ok_or_else(|| format!("{url}: no version"))?;
             fn collect(value: &serde_json::Value, out: &mut Vec<String>) {
                 match value {
                     serde_json::Value::Object(map) => {
-                        if let Some(link) = map.get("url").and_then(|v| v.as_str()).filter(|l| l.contains("://")) {
+                        if let Some(link) = map
+                            .get("url")
+                            .and_then(|v| v.as_str())
+                            .filter(|l| l.contains("://"))
+                        {
                             out.push(link.to_string());
                         } else {
                             map.values().for_each(|v| collect(v, out));
@@ -571,10 +625,15 @@ fn discover(rule: &Rule) -> Result<Discovered, String> {
             let page = get_text(&url, None)?;
             static DETAILS: OnceLock<Regex> = OnceLock::new();
             let details = DETAILS.get_or_init(|| {
-                Regex::new(r"(?is)<script>window\.__DLCDetails__=(\{.+?\})</script>").expect("dlc regex")
+                Regex::new(r"(?is)<script>window\.__DLCDetails__=(\{.+?\})</script>")
+                    .expect("dlc regex")
             });
-            let json = details.captures(&page).ok_or_else(|| format!("{url}: no download details"))?[1].to_string();
-            let data: serde_json::Value = serde_json::from_str(&json).map_err(|error| format!("{url}: {error}"))?;
+            let json = details
+                .captures(&page)
+                .ok_or_else(|| format!("{url}: no download details"))?[1]
+                .to_string();
+            let data: serde_json::Value =
+                serde_json::from_str(&json).map_err(|error| format!("{url}: {error}"))?;
             let filter = rule.regex.as_deref().map(compile).transpose()?;
             let files: Vec<&serde_json::Value> = json_path(&data, "dlcDetailsView.downloadFile")
                 .and_then(|v| v.as_array())
@@ -585,12 +644,21 @@ fn discover(rule: &Rule) -> Result<Discovered, String> {
                     filter.as_ref().is_none_or(|re| re.is_match(name))
                 })
                 .collect();
-            let mut versions: Vec<String> = files.iter().filter_map(|f| f.get("version").and_then(scalar)).collect();
+            let mut versions: Vec<String> = files
+                .iter()
+                .filter_map(|f| f.get("version").and_then(scalar))
+                .collect();
             versions.dedup();
             if versions.len() != 1 {
-                return Err(format!("{url}: {} different versions in the matching files", versions.len()));
+                return Err(format!(
+                    "{url}: {} different versions in the matching files",
+                    versions.len()
+                ));
             }
-            let list = files.iter().filter_map(|f| f.get("url").and_then(scalar)).collect();
+            let list = files
+                .iter()
+                .filter_map(|f| f.get("url").and_then(scalar))
+                .collect();
             Ok((versions.remove(0), list, none()))
         }
         other => Err(format!("rule {}: unknown kind {other}", rule.id)),
@@ -602,15 +670,23 @@ fn discover(rule: &Rule) -> Result<Discovered, String> {
 pub fn found(rule: &Rule) -> Result<Found, String> {
     let (version, listed, mut captures) = discover(rule)?;
     let mut version = version.trim().trim_start_matches(['v', 'V']).to_string();
-    if let Some(remove) = rule.version_remove.as_deref().filter(|text| !text.is_empty()) {
+    if let Some(remove) = rule
+        .version_remove
+        .as_deref()
+        .filter(|text| !text.is_empty())
+    {
         version = version.replace(remove, "");
     }
     if !version.starts_with(|c: char| c.is_ascii_digit()) {
         return Err(format!("rule {}: '{version}' is not a version", rule.id));
     }
     let package_version = match &rule.version {
-        Some(template) => fill(template, &version, &captures)
-            .ok_or_else(|| format!("rule {}: version template has an unknown placeholder", rule.id))?,
+        Some(template) => fill(template, &version, &captures).ok_or_else(|| {
+            format!(
+                "rule {}: version template has an unknown placeholder",
+                rule.id
+            )
+        })?,
         None => version.clone(),
     };
     captures.insert("packageVersion".to_string(), package_version.clone());
@@ -620,19 +696,31 @@ pub fn found(rule: &Rule) -> Result<Found, String> {
         rule.installers
             .iter()
             .map(|template| {
-                fill(template, &version, &captures)
-                    .ok_or_else(|| format!("rule {}: template has an unknown placeholder: {template}", rule.id))
+                fill(template, &version, &captures).ok_or_else(|| {
+                    format!(
+                        "rule {}: template has an unknown placeholder: {template}",
+                        rule.id
+                    )
+                })
             })
             .collect::<Result<Vec<_>, _>>()?
     };
-    Ok(Found { version: package_version, urls })
+    Ok(Found {
+        version: package_version,
+        urls,
+    })
 }
 
 /// Named groups of `regex` with sample values, to check templates.
 pub fn sample_captures(regex: Option<&str>) -> BTreeMap<String, String> {
     regex
         .and_then(|pattern| Regex::new(pattern).ok())
-        .map(|re| re.capture_names().flatten().map(|name| (name.to_string(), "1".to_string())).collect())
+        .map(|re| {
+            re.capture_names()
+                .flatten()
+                .map(|name| (name.to_string(), "1".to_string()))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -671,12 +759,18 @@ pub fn release(id: &str, version: &str) -> anyhow::Result<crate::planner::Releas
     let found = found(rule).map_err(|error| anyhow::anyhow!(error))?;
     let wanted = version.trim_start_matches(['v', 'V']);
     if found.version != wanted {
-        anyhow::bail!("the source now reports {} instead of {wanted}", found.version);
+        anyhow::bail!(
+            "the source now reports {} instead of {wanted}",
+            found.version
+        );
     }
     if found.urls.is_empty() {
         anyhow::bail!("the source lists no installer URLs and the rule has no templates");
     }
-    Ok(crate::planner::Release { assets: found.urls, ..Default::default() })
+    Ok(crate::planner::Release {
+        assets: found.urls,
+        ..Default::default()
+    })
 }
 
 #[cfg(test)]
@@ -688,36 +782,68 @@ mod tests {
         let mut captures = BTreeMap::new();
         captures.insert("build".to_string(), "2396".to_string());
         assert_eq!(
-            fill("https://x.com/v{version}/app-{version}.{captures.build}.exe", "2.11.1", &captures).as_deref(),
+            fill(
+                "https://x.com/v{version}/app-{version}.{captures.build}.exe",
+                "2.11.1",
+                &captures
+            )
+            .as_deref(),
             Some("https://x.com/v2.11.1/app-2.11.1.2396.exe")
         );
-        assert_eq!(fill("https://x.com/{version|.|_}.exe", "1.2.3", &captures).as_deref(), Some("https://x.com/1_2_3.exe"));
+        assert_eq!(
+            fill("https://x.com/{version|.|_}.exe", "1.2.3", &captures).as_deref(),
+            Some("https://x.com/1_2_3.exe")
+        );
         assert_eq!(fill("https://x.com/{arch}.exe", "1", &captures), None);
         captures.insert("data.FIREFOX_ESR".to_string(), "128.6.0esr".to_string());
         assert_eq!(
-            fill("https://m.net/releases/{data.FIREFOX_ESR}/Setup%20{data.FIREFOX_ESR}.msix", "128.6.0", &captures).as_deref(),
+            fill(
+                "https://m.net/releases/{data.FIREFOX_ESR}/Setup%20{data.FIREFOX_ESR}.msix",
+                "128.6.0",
+                &captures
+            )
+            .as_deref(),
             Some("https://m.net/releases/128.6.0esr/Setup%20128.6.0esr.msix")
         );
     }
 
     #[test]
     fn reads_paths_and_matches() {
-        let data: serde_json::Value = serde_json::json!({"a": {"list": [{"v": "1.2"}, {"v": "1.3"}]}, "n": 5});
-        assert_eq!(json_path(&data, "a.list.1.v").and_then(scalar).as_deref(), Some("1.3"));
+        let data: serde_json::Value =
+            serde_json::json!({"a": {"list": [{"v": "1.2"}, {"v": "1.3"}]}, "n": 5});
+        assert_eq!(
+            json_path(&data, "a.list.1.v").and_then(scalar).as_deref(),
+            Some("1.3")
+        );
         assert_eq!(json_path(&data, "n").and_then(scalar).as_deref(), Some("5"));
         let yaml = parse_yaml("version: 1.10\nfiles:\n  - url: App-1.10.exe\n").unwrap();
-        assert_eq!(yaml.get("version").and_then(scalar).as_deref(), Some("1.10"));
-        let regex = compile(r"(?i)AirDroid_Desktop_Client_(?<version>\d+(?:\.\d+)+)_(?<build>\d+)\.exe").unwrap();
-        let (version, named) = first_match("x/airdroid_desktop_client_3.7.2.1_42.exe", &regex).unwrap();
+        assert_eq!(
+            yaml.get("version").and_then(scalar).as_deref(),
+            Some("1.10")
+        );
+        let regex =
+            compile(r"(?i)AirDroid_Desktop_Client_(?<version>\d+(?:\.\d+)+)_(?<build>\d+)\.exe")
+                .unwrap();
+        let (version, named) =
+            first_match("x/airdroid_desktop_client_3.7.2.1_42.exe", &regex).unwrap();
         assert_eq!(version, "3.7.2.1");
         assert_eq!(named.get("build").map(String::as_str), Some("42"));
     }
 
     #[test]
     fn joins_relative_urls() {
-        assert_eq!(join_url("https://a.com/x/latest.yml", "App-1.exe"), "https://a.com/x/App-1.exe");
-        assert_eq!(join_url("https://a.com/x/latest.yml", "/d/App.exe"), "https://a.com/d/App.exe");
-        assert_eq!(join_url("https://a.com/x/y", "https://b.com/z"), "https://b.com/z");
+        assert_eq!(
+            join_url("https://a.com/x/latest.yml", "App-1.exe"),
+            "https://a.com/x/App-1.exe"
+        );
+        assert_eq!(
+            join_url("https://a.com/x/latest.yml", "/d/App.exe"),
+            "https://a.com/d/App.exe"
+        );
+        assert_eq!(
+            join_url("https://a.com/x/y", "https://b.com/z"),
+            "https://b.com/z"
+        );
     }
 
     #[test]

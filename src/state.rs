@@ -4,7 +4,7 @@
 use crate::fetch::FetchOutcome;
 use crate::index::PackageRef;
 use anyhow::Result;
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -206,7 +206,9 @@ fn process_alive(pid: u32) -> bool {
         .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
         .output();
     #[cfg(not(windows))]
-    let output = std::process::Command::new("ps").args(["-p", &pid.to_string()]).output();
+    let output = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string()])
+        .output();
     match output {
         Ok(output) => {
             let text = String::from_utf8_lossy(&output.stdout);
@@ -228,7 +230,11 @@ const STALE_LOCK_SECONDS: u64 = 24 * 3600;
 pub fn acquire_lock(lock_path: &Path) -> Result<()> {
     use std::io::Write;
     for _attempt in 0..2 {
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(lock_path) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(lock_path)
+        {
             Ok(mut file) => {
                 let _ = write!(file, "{}", std::process::id());
                 return Ok(());
@@ -251,14 +257,18 @@ pub fn acquire_lock(lock_path: &Path) -> Result<()> {
                 if !stale {
                     anyhow::bail!(
                         "database is locked by another run (process {}): {}. If no run is active, delete that file.",
-                        holder.map(|pid| pid.to_string()).unwrap_or_else(|| "unknown".into()),
+                        holder
+                            .map(|pid| pid.to_string())
+                            .unwrap_or_else(|| "unknown".into()),
                         lock_path.display()
                     );
                 }
                 eprintln!(
                     "notice: taking over a stale lock {} (process {} is gone or the lock is over a day old)",
                     lock_path.display(),
-                    holder.map(|pid| pid.to_string()).unwrap_or_else(|| "unknown".into())
+                    holder
+                        .map(|pid| pid.to_string())
+                        .unwrap_or_else(|| "unknown".into())
                 );
                 std::fs::remove_file(lock_path)?;
             }
@@ -280,17 +290,28 @@ impl State {
             connection.busy_timeout(Duration::from_secs(30))?;
             let _ = connection.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()));
             connection.execute_batch(SCHEMA)?;
-            let _ = connection.execute("ALTER TABLE package_index ADD COLUMN extra_source TEXT", []);
+            let _ =
+                connection.execute("ALTER TABLE package_index ADD COLUMN extra_source TEXT", []);
             let _ = connection.execute("ALTER TABLE package_index ADD COLUMN versions TEXT", []);
-            let _ = connection.execute("ALTER TABLE plan_results ADD COLUMN first_planned_epoch REAL", []);
+            let _ = connection.execute(
+                "ALTER TABLE plan_results ADD COLUMN first_planned_epoch REAL",
+                [],
+            );
             let _ = connection.execute("ALTER TABLE apply_results ADD COLUMN pr_state TEXT", []);
             let _ = connection.execute("ALTER TABLE repos ADD COLUMN latest_epoch REAL", []);
             let _ = connection.execute("ALTER TABLE apply_results ADD COLUMN pr_labels TEXT", []);
-            let _ = connection.execute("ALTER TABLE apply_results ADD COLUMN pr_checked_at TEXT", []);
+            let _ = connection.execute(
+                "ALTER TABLE apply_results ADD COLUMN pr_checked_at TEXT",
+                [],
+            );
             // Parsed entries in file_cache depend on the parser; drop them
             // once when it changes so every file is read again.
             let parser: Option<String> = connection
-                .query_row("SELECT value FROM meta WHERE key = 'file_cache_parser'", [], |row| row.get(0))
+                .query_row(
+                    "SELECT value FROM meta WHERE key = 'file_cache_parser'",
+                    [],
+                    |row| row.get(0),
+                )
                 .ok();
             if parser.as_deref() != Some(FILE_CACHE_PARSER) {
                 connection.execute("DELETE FROM file_cache", [])?;
@@ -319,7 +340,10 @@ impl State {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         connection.busy_timeout(Duration::from_secs(5))?;
-        Ok(Self { connection, lock_path: None })
+        Ok(Self {
+            connection,
+            lock_path: None,
+        })
     }
 
     pub fn get_meta(&self, key: &str) -> Result<Option<String>> {
@@ -522,7 +546,10 @@ impl State {
             "SELECT repo, COALESCE(source, ''), COALESCE(error, ''), COALESCE(checked_at, '') FROM repos",
         )?;
         let rows = statement.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, (row.get(1)?, row.get(2)?, row.get(3)?)))
+            Ok((
+                row.get::<_, String>(0)?,
+                (row.get(1)?, row.get(2)?, row.get(3)?),
+            ))
         })?;
         let mut map = HashMap::new();
         for row in rows {
@@ -566,7 +593,11 @@ impl State {
     }
 
     /// Cached body plus when it was saved (epoch seconds, if known).
-    pub fn pr_cached_entry(&self, repo: &str, package_lower: &str) -> Option<(String, Option<f64>)> {
+    pub fn pr_cached_entry(
+        &self,
+        repo: &str,
+        package_lower: &str,
+    ) -> Option<(String, Option<f64>)> {
         self.connection
             .query_row(
                 "SELECT body, checked_epoch FROM pr_search_cache WHERE repo = ? AND package_lower = ?",
@@ -613,8 +644,7 @@ impl State {
         }
         let transaction = self.connection.unchecked_transaction()?;
         {
-            let mut statement =
-                transaction.prepare("DELETE FROM file_cache WHERE path = ?")?;
+            let mut statement = transaction.prepare("DELETE FROM file_cache WHERE path = ?")?;
             for path in &stale {
                 statement.execute(params![path])?;
             }
@@ -627,8 +657,9 @@ impl State {
     /// parallel work; the database itself is not thread-safe for sharing.
     pub fn file_cache_all(&self) -> HashMap<String, (i64, i64, String)> {
         let mut map = HashMap::new();
-        if let Ok(mut statement) =
-            self.connection.prepare("SELECT path, size, mtime_nanos, entries FROM file_cache")
+        if let Ok(mut statement) = self
+            .connection
+            .prepare("SELECT path, size, mtime_nanos, entries FROM file_cache")
             && let Ok(rows) = statement.query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -664,7 +695,11 @@ impl State {
 
     /// Saved plan result for one package and tag: (status, item JSON,
     /// reason, checked epoch).
-    pub fn plan_result(&self, package_id: &str, tag: &str) -> Option<(String, String, String, f64)> {
+    pub fn plan_result(
+        &self,
+        package_id: &str,
+        tag: &str,
+    ) -> Option<(String, String, String, f64)> {
         self.connection
             .query_row(
                 "SELECT status, COALESCE(item, ''), COALESCE(reason, ''), checked_epoch \
@@ -677,7 +712,14 @@ impl State {
 
     /// Save one plan result. The first time a package and tag is planned
     /// is kept across later checks, so "new since the last run" can be told.
-    pub fn save_plan_result(&self, package_id: &str, tag: &str, status: &str, item: &str, reason: &str) -> Result<()> {
+    pub fn save_plan_result(
+        &self,
+        package_id: &str,
+        tag: &str,
+        status: &str,
+        item: &str,
+        reason: &str,
+    ) -> Result<()> {
         let now = crate::now_epoch();
         self.connection.execute(
             "INSERT INTO plan_results (package_id, tag, status, item, reason, checked_epoch, first_planned_epoch) \
@@ -706,7 +748,9 @@ impl State {
     pub fn all_tags(&self) -> HashMap<String, Vec<String>> {
         let mut map = HashMap::new();
         if let Ok(mut statement) = self.connection.prepare("SELECT repo, tags FROM all_tags")
-            && let Ok(rows) = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            && let Ok(rows) = statement.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
         {
             for (repo, text) in rows.flatten() {
                 if let Ok(tags) = serde_json::from_str::<Vec<String>>(&text)
@@ -722,7 +766,11 @@ impl State {
     pub fn save_all_tags(&self, repo: &str, tags: &[String]) -> Result<()> {
         self.connection.execute(
             "INSERT OR REPLACE INTO all_tags (repo, tags, fetched_epoch) VALUES (?, ?, ?)",
-            params![repo.to_ascii_lowercase(), serde_json::to_string(tags)?, crate::now_epoch()],
+            params![
+                repo.to_ascii_lowercase(),
+                serde_json::to_string(tags)?,
+                crate::now_epoch()
+            ],
         )?;
         Ok(())
     }
@@ -801,7 +849,9 @@ impl State {
     /// Merge time of the newest stored PR (`coverage`).
     pub fn newest_merged_epoch(&self) -> Option<f64> {
         self.connection
-            .query_row("SELECT MAX(merged_epoch) FROM merged_prs", [], |row| row.get::<_, Option<f64>>(0))
+            .query_row("SELECT MAX(merged_epoch) FROM merged_prs", [], |row| {
+                row.get::<_, Option<f64>>(0)
+            })
             .ok()
             .flatten()
     }
@@ -815,7 +865,12 @@ impl State {
                 "INSERT OR IGNORE INTO merged_prs (number, merged_epoch, author, title) VALUES (?1, ?2, ?3, ?4)",
             )?;
             for pr in prs {
-                added += statement.execute(params![pr.number as i64, pr.merged_epoch, pr.author, pr.title])?;
+                added += statement.execute(params![
+                    pr.number as i64,
+                    pr.merged_epoch,
+                    pr.author,
+                    pr.title
+                ])?;
             }
         }
         transaction.commit()?;
@@ -823,7 +878,10 @@ impl State {
     }
 
     pub fn prune_merged_prs(&self, older_than: f64) -> Result<()> {
-        self.connection.execute("DELETE FROM merged_prs WHERE merged_epoch < ?", params![older_than])?;
+        self.connection.execute(
+            "DELETE FROM merged_prs WHERE merged_epoch < ?",
+            params![older_than],
+        )?;
         Ok(())
     }
 
@@ -945,7 +1003,11 @@ impl State {
     }
 
     /// Saved status and PR link of one package version, if any.
-    pub fn apply_result(&self, package_id: &str, version: &str) -> Option<(String, Option<String>)> {
+    pub fn apply_result(
+        &self,
+        package_id: &str,
+        version: &str,
+    ) -> Option<(String, Option<String>)> {
         self.connection
             .query_row(
                 "SELECT status, pr_url FROM apply_results WHERE package_id = ? AND version = ?",
@@ -991,7 +1053,14 @@ impl State {
              FROM apply_results ORDER BY updated_at DESC",
         )?;
         let rows = statement.query_map([], |row| {
-            Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?])
+            Ok([
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ])
         })?;
         let mut out = Vec::new();
         for row in rows {
@@ -1014,17 +1083,33 @@ impl State {
         Ok(out)
     }
 
-    pub fn set_pr_state(&self, package_id: &str, version: &str, pr_state: &str, labels: &str) -> Result<()> {
+    pub fn set_pr_state(
+        &self,
+        package_id: &str,
+        version: &str,
+        pr_state: &str,
+        labels: &str,
+    ) -> Result<()> {
         self.connection.execute(
             "UPDATE apply_results SET pr_state = ?, pr_labels = ?, pr_checked_at = ? \
              WHERE package_id = ? AND version = ?",
-            params![pr_state, labels, crate::now_iso(), package_id.to_ascii_lowercase(), version],
+            params![
+                pr_state,
+                labels,
+                crate::now_iso(),
+                package_id.to_ascii_lowercase(),
+                version
+            ],
         )?;
         Ok(())
     }
 
     /// Saved removal status and PR link of one dead package version, if any.
-    pub fn removal_result(&self, package_id: &str, version: &str) -> Option<(String, Option<String>)> {
+    pub fn removal_result(
+        &self,
+        package_id: &str,
+        version: &str,
+    ) -> Option<(String, Option<String>)> {
         self.connection
             .query_row(
                 "SELECT status, pr_url FROM removal_results WHERE package_id = ? AND version = ?",
@@ -1162,8 +1247,12 @@ mod index_cleanup_tests {
             outcome.versions = vec!["v2.0".to_string()];
             state.record(&outcome).unwrap();
         }
-        state.set_meta("extra:c.lab:gitlab:https://gitlab.com/c/lab/x.exe", "2.0").unwrap();
-        state.set_meta("extra:c.lab:gitlab:https://gitlab.com/c/lab/x.exe:at", "1").unwrap();
+        state
+            .set_meta("extra:c.lab:gitlab:https://gitlab.com/c/lab/x.exe", "2.0")
+            .unwrap();
+        state
+            .set_meta("extra:c.lab:gitlab:https://gitlab.com/c/lab/x.exe:at", "1")
+            .unwrap();
 
         // Next scan: B and C left winget-pkgs, D is new.
         let (packages, repos) = state
@@ -1173,7 +1262,12 @@ mod index_cleanup_tests {
         assert_eq!(state.cached_index().unwrap().len(), 2);
         let repo_state = state.repo_state().unwrap();
         assert!(repo_state.contains_key("a/app") && !repo_state.contains_key("b/gone"));
-        assert!(state.get_meta("extra:c.lab:gitlab:https://gitlab.com/c/lab/x.exe").unwrap().is_none());
+        assert!(
+            state
+                .get_meta("extra:c.lab:gitlab:https://gitlab.com/c/lab/x.exe")
+                .unwrap()
+                .is_none()
+        );
         drop(state);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1191,7 +1285,10 @@ mod lock_tests {
         // A process id that does not exist: taken over.
         std::fs::write(&lock, "4294967290").unwrap();
         acquire_lock(&lock).unwrap();
-        assert_eq!(std::fs::read_to_string(&lock).unwrap(), std::process::id().to_string());
+        assert_eq!(
+            std::fs::read_to_string(&lock).unwrap(),
+            std::process::id().to_string()
+        );
         // Held by this (live) process: refused.
         assert!(acquire_lock(&lock).is_err());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1210,7 +1307,10 @@ mod lock_tests {
         run.set_meta("index_commit", "abc").unwrap();
         assert!(lock_path_for(&db).exists());
         let reader = State::open_read_only(&db).unwrap();
-        assert_eq!(reader.get_meta("index_commit").unwrap().as_deref(), Some("abc"));
+        assert_eq!(
+            reader.get_meta("index_commit").unwrap().as_deref(),
+            Some("abc")
+        );
         // Reading does not drop the run's lock.
         drop(reader);
         assert!(lock_path_for(&db).exists());

@@ -121,7 +121,9 @@ pub enum SyncError {
         fork: Repository,
         upstream: Repository,
     },
-    #[error("{fork} is a fork of {parent}, not {upstream}. GitHub syncs a fork only from its parent")]
+    #[error(
+        "{fork} is a fork of {parent}, not {upstream}. GitHub syncs a fork only from its parent"
+    )]
     ForkOfOtherRepository {
         fork: Repository,
         parent: String,

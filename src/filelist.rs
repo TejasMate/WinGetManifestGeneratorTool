@@ -74,7 +74,9 @@ pub fn set_skip_untracked(skip: bool) {
 
 fn skip_untracked() -> bool {
     SKIP_UNTRACKED.load(std::sync::atomic::Ordering::Relaxed)
-        || std::env::var("CI").map(|value| value == "true").unwrap_or(false)
+        || std::env::var("CI")
+            .map(|value| value == "true")
+            .unwrap_or(false)
 }
 
 /// Tracked files plus uncommitted new files, with the new-file count.

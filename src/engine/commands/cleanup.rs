@@ -7,15 +7,14 @@ use indicatif::ProgressBar;
 use secrecy::SecretString;
 
 use crate::engine::{
-    commands::utils::SPINNER_TICK_RATE,
-    github::client::GitHub,
-    prompts::multi_select_prompt,
-    terminal::success,
-    token::TokenManager,
+    commands::utils::SPINNER_TICK_RATE, github::client::GitHub, prompts::multi_select_prompt,
+    terminal::success, token::TokenManager,
 };
 
 #[derive(Parser)]
-#[command(about = "Finds branches from the fork of the upstream repository that have had a merged or closed pull request to the upstream repository from them, prompting for which ones to delete")]
+#[command(
+    about = "Finds branches from the fork of the upstream repository that have had a merged or closed pull request to the upstream repository from them, prompting for which ones to delete"
+)]
 #[clap(visible_alias = "clean")]
 pub struct Cleanup {
     #[arg(long, help = "Only delete merged branches")]
@@ -24,10 +23,21 @@ pub struct Cleanup {
     #[arg(long, help = "Only delete closed branches")]
     only_closed: bool,
 
-    #[arg(short, long, env = "CI", help = "Automatically delete all relevant branches")]
+    #[arg(
+        short,
+        long,
+        env = "CI",
+        help = "Automatically delete all relevant branches"
+    )]
     all: bool,
 
-    #[arg(short, long, env = "GITHUB_TOKEN", hide_env_values = true, help = "GitHub personal access token with the `public_repo` scope")]
+    #[arg(
+        short,
+        long,
+        env = "GITHUB_TOKEN",
+        hide_env_values = true,
+        help = "GitHub personal access token with the `public_repo` scope"
+    )]
     token: Option<SecretString>,
 }
 
@@ -86,7 +96,11 @@ impl Cleanup {
 
         pb.reset();
         let branches_count = branches_to_delete.len();
-        let branch_word = if branches_count == 1 { "branch" } else { "branches" };
+        let branch_word = if branches_count == 1 {
+            "branch"
+        } else {
+            "branches"
+        };
         pb.set_message(format!("Deleting {branches_count} selected {branch_word}"));
         pb.enable_steady_tick(SPINNER_TICK_RATE);
 

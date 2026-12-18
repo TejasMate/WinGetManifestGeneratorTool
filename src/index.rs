@@ -106,7 +106,10 @@ pub fn scan(manifests_root: &Path) -> anyhow::Result<Vec<PackageRef>> {
 
     let mut all_versions: HashMap<String, Vec<String>> = HashMap::new();
     for (id, version, _path) in &entries {
-        all_versions.entry(id.clone()).or_default().push(version.clone());
+        all_versions
+            .entry(id.clone())
+            .or_default()
+            .push(version.clone());
     }
     let reduce_started = std::time::Instant::now();
     let newest: HashMap<String, (String, PathBuf)> = entries

@@ -135,10 +135,7 @@ impl<R: Read + Seek> Zip<R> {
                         portable_command_alias: if file_analyzer.installers.first().is_some_and(
                             |installer| installer.r#type == Some(InstallerType::Portable),
                         ) {
-                            optional_prompt::<PortableCommandAlias, &str>(
-                                None,
-                                None,
-                            )?
+                            optional_prompt::<PortableCommandAlias, &str>(None, None)?
                         } else {
                             None
                         },

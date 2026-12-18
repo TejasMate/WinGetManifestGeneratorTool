@@ -21,7 +21,9 @@ static DEFAULT_STORE_SET: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Error)]
 pub enum TokenError {
-    #[error("No token was provided or stored. Provide one with the `GITHUB_TOKEN` environment variable or `--token`.")]
+    #[error(
+        "No token was provided or stored. Provide one with the `GITHUB_TOKEN` environment variable or `--token`."
+    )]
     NoTokenInCI,
     #[error("GitHub token is invalid.")]
     InvalidToken,

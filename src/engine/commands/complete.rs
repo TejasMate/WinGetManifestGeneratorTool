@@ -28,8 +28,10 @@ impl Complete {
         use std::io::Write;
 
         let Some(shell) = self.shell.or_else(Shell::from_env) else {
-            return Err(eyre!("Unable to determine the current shell from the environment")
-                .suggestion("Specify shell explicitly"));
+            return Err(
+                eyre!("Unable to determine the current shell from the environment")
+                    .suggestion("Specify shell explicitly"),
+            );
         };
 
         let mut command = Cli::command();

@@ -9,7 +9,11 @@ use crate::engine::{prompts::confirm_prompt, terminal::success, token::TokenMana
 #[command(about = "Remove the stored token")]
 #[clap(visible_alias = "delete")]
 pub struct RemoveToken {
-    #[arg(short = 'y', long = "yes", help = "Skip the confirmation prompt to delete the token")]
+    #[arg(
+        short = 'y',
+        long = "yes",
+        help = "Skip the confirmation prompt to delete the token"
+    )]
     skip_prompt: bool,
 }
 

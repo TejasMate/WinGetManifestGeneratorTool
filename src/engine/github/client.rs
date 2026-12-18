@@ -516,31 +516,30 @@ impl GitHub {
             )
             .await?;
         let pull_request = async {
-        let commit_title = CommitTitle::remove(identifier, version).to_string();
-        let deletions = self
-            .get_directory_content()
-            .owner(&fork.owner)
-            .branch_name(&branch_name)
-            .path(&PackagePath::new(identifier, Some(version), None))
-            .call()
-            .await?
-            .map(FileDeletion::new)
-            .collect::<Vec<_>>();
-        let _commit_url = self
-            .commit()
-            .branch_id(&pull_request_branch.id)
-            .head_sha(pull_request_branch.target.ok_or_else(|| {
-                GitHubError::GraphQL(eyre!(
-                    "branch {} was created without a target commit",
-                    pull_request_branch.name
-                ))
-            })?)
-            .message(&commit_title)
-            .deletions(deletions)
-            .create()
-            .await?;
-        self
-            .create_pull_request(
+            let commit_title = CommitTitle::remove(identifier, version).to_string();
+            let deletions = self
+                .get_directory_content()
+                .owner(&fork.owner)
+                .branch_name(&branch_name)
+                .path(&PackagePath::new(identifier, Some(version), None))
+                .call()
+                .await?
+                .map(FileDeletion::new)
+                .collect::<Vec<_>>();
+            let _commit_url = self
+                .commit()
+                .branch_id(&pull_request_branch.id)
+                .head_sha(pull_request_branch.target.ok_or_else(|| {
+                    GitHubError::GraphQL(eyre!(
+                        "branch {} was created without a target commit",
+                        pull_request_branch.name
+                    ))
+                })?)
+                .message(&commit_title)
+                .deletions(deletions)
+                .create()
+                .await?;
+            self.create_pull_request(
                 &winget_pkgs.id,
                 &fork.id,
                 &format!("{}:{}", fork.owner, pull_request_branch.name),
@@ -585,50 +584,51 @@ impl GitHub {
             .create_branch(&fork.id, &branch_name, winget_pkgs.default_branch_oid)
             .await?;
         let result = async {
-        let commit_title = commit_title(identifier, version, UpdateState::get(version, versions));
-        let additions = changes
-            .iter()
-            .map(|Change { path, manifest }| FileAddition::new(path, manifest))
-            .collect::<Vec<_>>();
-        let deletions = if replace_version.is_some() {
-            self.get_directory_content()
-                .owner(&current_user)
-                .branch_name(&branch_name)
-                .path(&PackagePath::new(identifier, replace_version, None))
-                .call()
-                .await?
-                .map(FileDeletion::new)
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
-        let _commit_url = self
-            .commit()
-            .branch_id(&pull_request_branch.id)
-            .head_sha(pull_request_branch.target.ok_or_else(|| {
-                GitHubError::GraphQL(eyre!(
-                    "branch {} was created without a target commit",
-                    pull_request_branch.name
-                ))
-            })?)
-            .message(&commit_title)
-            .additions(additions)
-            .deletions(deletions)
-            .create()
-            .await?;
-        self.create_pull_request(
-            &winget_pkgs.id,
-            &fork.id,
-            &format!("{current_user}:{}", pull_request_branch.name),
-            &winget_pkgs.default_branch_name,
-            &commit_title,
-            &pull_request_body()
-                .issue_resolves(issue_resolves)
-                .maybe_created_with(created_with)
-                .maybe_created_with_url(created_with_url)
-                .build(),
-        )
-        .await
+            let commit_title =
+                commit_title(identifier, version, UpdateState::get(version, versions));
+            let additions = changes
+                .iter()
+                .map(|Change { path, manifest }| FileAddition::new(path, manifest))
+                .collect::<Vec<_>>();
+            let deletions = if replace_version.is_some() {
+                self.get_directory_content()
+                    .owner(&current_user)
+                    .branch_name(&branch_name)
+                    .path(&PackagePath::new(identifier, replace_version, None))
+                    .call()
+                    .await?
+                    .map(FileDeletion::new)
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            let _commit_url = self
+                .commit()
+                .branch_id(&pull_request_branch.id)
+                .head_sha(pull_request_branch.target.ok_or_else(|| {
+                    GitHubError::GraphQL(eyre!(
+                        "branch {} was created without a target commit",
+                        pull_request_branch.name
+                    ))
+                })?)
+                .message(&commit_title)
+                .additions(additions)
+                .deletions(deletions)
+                .create()
+                .await?;
+            self.create_pull_request(
+                &winget_pkgs.id,
+                &fork.id,
+                &format!("{current_user}:{}", pull_request_branch.name),
+                &winget_pkgs.default_branch_name,
+                &commit_title,
+                &pull_request_body()
+                    .issue_resolves(issue_resolves)
+                    .maybe_created_with(created_with)
+                    .maybe_created_with_url(created_with_url)
+                    .build(),
+            )
+            .await
         }
         .await;
         self.discard_branch_on_error(&fork.id, &branch_name, &result)

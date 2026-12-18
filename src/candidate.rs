@@ -52,10 +52,15 @@ pub fn verify_before_submit(
     target_repo: &str,
 ) -> Result<(), String> {
     let Some(checks) = &item.checks else {
-        return Err("unchecked: plan was made without --urls or by an older version; run plan --urls again".into());
+        return Err(
+            "unchecked: plan was made without --urls or by an older version; run plan --urls again"
+                .into(),
+        );
     };
     if !checks.complete() {
-        return Err(format!("checks incomplete ({checks:?}); run plan --urls again"));
+        return Err(format!(
+            "checks incomplete ({checks:?}); run plan --urls again"
+        ));
     }
     if item.urls.is_empty() {
         return Err("no installer URLs".into());
@@ -178,8 +183,13 @@ pub fn check(
         return Err("vanity URL: one installer URL is reused across versions with different hashes (use --allow-vanity)".into());
     }
     let tag = candidate.tag().to_string();
-    let version = crate::tagpick::judge(&tag, &candidate.package_id, &candidate.winget_version, false)
-        .map_err(|reason| format!("tag filter: {reason:?}"))?;
+    let version = crate::tagpick::judge(
+        &tag,
+        &candidate.package_id,
+        &candidate.winget_version,
+        false,
+    )
+    .map_err(|reason| format!("tag filter: {reason:?}"))?;
     let version = crate::tagpick::fit_style(&version, &candidate.winget_version)
         .map_err(|why| format!("review: {why}"))?;
 
@@ -207,8 +217,9 @@ pub fn check(
     {
         return Err(format!("open PR already exists: {}", hit.url));
     }
-    let Some((current_version, installers)) =
-        options.current.get(&candidate.package_id.to_ascii_lowercase())
+    let Some((current_version, installers)) = options
+        .current
+        .get(&candidate.package_id.to_ascii_lowercase())
     else {
         return Err("current manifest not found in winget-pkgs".into());
     };
@@ -217,7 +228,10 @@ pub fn check(
     }
 
     let delay = Duration::from_millis(options.settings.rest_delay_ms);
-    let fixed = options.fixed_releases.get(&format!("{}@{tag}", candidate.repo)).cloned();
+    let fixed = options
+        .fixed_releases
+        .get(&format!("{}@{tag}", candidate.repo))
+        .cloned();
     let release = if let Some(release) = fixed {
         Ok(release)
     } else if is_github {
@@ -272,10 +286,11 @@ pub fn check(
     }
 
     if options.check_current_urls
-        && let Some(url) = matched
-            .urls
-            .iter()
-            .find(|url| installers.iter().any(|old| old.url.eq_ignore_ascii_case(url)))
+        && let Some(url) = matched.urls.iter().find(|url| {
+            installers
+                .iter()
+                .any(|old| old.url.eq_ignore_ascii_case(url))
+        })
     {
         return Err(format!(
             "new installer URL equals the current one (vanity URL, hash would change): {url}"
@@ -289,8 +304,12 @@ pub fn check(
             .cloned()
             .zip(matched.replaces.iter().cloned())
             .collect();
-        crate::filecheck::check(&pairs, &release.asset_info, options.settings.max_size_change)
-            .map_err(|why| format!("file check: {why}"))?;
+        crate::filecheck::check(
+            &pairs,
+            &release.asset_info,
+            options.settings.max_size_change,
+        )
+        .map_err(|why| format!("file check: {why}"))?;
     }
     // Installer type: a new file of another kind (Inno -> NSIS, MSI ->
     // EXE) causes manifest generation to fail or produce a wrong manifest.
@@ -306,17 +325,25 @@ pub fn check(
             if let Some(sniffed) = crate::filecheck::sniff_type(new_url)
                 && let Some((was, now)) = crate::filecheck::type_change(current_type, sniffed)
             {
-                return Err(format!("review: installer type changed from {was} to {now}: {new_url}"));
+                return Err(format!(
+                    "review: installer type changed from {was} to {now}: {new_url}"
+                ));
             }
         }
     }
 
     let (matched_count, matched_needed) = (matched.urls.len(), matched.needed);
     // GitHub: the engine fills release notes itself; other hosts need it given.
-    let release_notes_url = if is_github { None } else { release.page_url.clone() };
+    let release_notes_url = if is_github {
+        None
+    } else {
+        release.page_url.clone()
+    };
     let mut pr_checked_at = None;
     if options.settings.pr_check {
-        options.pacer.search(Duration::from_millis(options.settings.search_delay_ms));
+        options
+            .pacer
+            .search(Duration::from_millis(options.settings.search_delay_ms));
         // One search gives the package's whole PR history: a PR for this
         // version, someone else keeping the package updated, or your own
         // PRs being closed again and again.
@@ -376,4 +403,3 @@ pub fn check(
         release_notes_url,
     })
 }
-

@@ -3,7 +3,14 @@
 use reqwest::Method;
 use serde::Deserialize;
 
-use super::{super::{GitHubError, client::{GitHub, GitHubFile}, utils::PackagePath}, transport::SendJson};
+use super::{
+    super::{
+        GitHubError,
+        client::{GitHub, GitHubFile},
+        utils::PackagePath,
+    },
+    transport::SendJson,
+};
 
 #[derive(Deserialize)]
 struct ContentEntry {
@@ -25,7 +32,10 @@ impl GitHub {
         path: &PackagePath,
     ) -> Result<Vec<GitHubFile>, GitHubError> {
         let entries = self
-            .rest(Method::GET, &format!("repos/{owner}/{repo}/contents/{path}"))
+            .rest(
+                Method::GET,
+                &format!("repos/{owner}/{repo}/contents/{path}"),
+            )
             .send_json::<Vec<ContentEntry>>()
             .await?;
 
@@ -34,7 +44,14 @@ impl GitHub {
             let (true, Some(url)) = (entry.kind == "file", entry.download_url) else {
                 continue;
             };
-            let text = self.0.get(url).send().await?.error_for_status()?.text().await?;
+            let text = self
+                .0
+                .get(url)
+                .send()
+                .await?
+                .error_for_status()?
+                .text()
+                .await?;
             files.push(GitHubFile::new(entry.name, text));
         }
         Ok(files)

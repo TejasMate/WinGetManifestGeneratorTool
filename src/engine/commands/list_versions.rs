@@ -20,7 +20,13 @@ pub struct ListVersions {
     #[arg(long, help = "Output the number of versions the package has")]
     count: bool,
 
-    #[arg(short, long, env = "GITHUB_TOKEN", hide_env_values = true, help = "GitHub personal access token with the `public_repo` scope")]
+    #[arg(
+        short,
+        long,
+        env = "GITHUB_TOKEN",
+        hide_env_values = true,
+        help = "GitHub personal access token with the `public_repo` scope"
+    )]
     token: Option<SecretString>,
 }
 

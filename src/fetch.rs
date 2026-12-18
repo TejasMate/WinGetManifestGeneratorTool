@@ -157,14 +157,24 @@ fn fetch_atom(repo: &str, etag: Option<&str>) -> AtomResult {
                         body.chars().take(60).collect::<String>()
                     );
                 }
-                return (AtomStatus::Ok, parse_atom_versions(&body), new_etag, parse_atom_latest(&body));
+                return (
+                    AtomStatus::Ok,
+                    parse_atom_versions(&body),
+                    new_etag,
+                    parse_atom_latest(&body),
+                );
             }
-            Err(crate::http::Error::Status(304, _)) => return (AtomStatus::NotModified, Vec::new(), None, None),
-            Err(crate::http::Error::Status(404, _)) => return (AtomStatus::Missing, Vec::new(), None, None),
+            Err(crate::http::Error::Status(304, _)) => {
+                return (AtomStatus::NotModified, Vec::new(), None, None);
+            }
+            Err(crate::http::Error::Status(404, _)) => {
+                return (AtomStatus::Missing, Vec::new(), None, None);
+            }
             Err(error) => {
                 last_error = error.to_string();
                 // A 4xx other than 429 will not pass by waiting.
-                if matches!(&error, crate::http::Error::Status(code, _) if *code != 429 && (400..500).contains(code)) {
+                if matches!(&error, crate::http::Error::Status(code, _) if *code != 429 && (400..500).contains(code))
+                {
                     break;
                 }
                 if attempt < 2 {
@@ -181,7 +191,9 @@ fn fetch_atom(repo: &str, etag: Option<&str>) -> AtomResult {
 /// when it sent one, capped at 30 s, else 0.5 s, 1 s, 1.5 s.
 fn atom_retry_delay(error: &crate::http::Error, attempt: u32) -> Duration {
     if let crate::http::Error::Status(_, head) = error
-        && let Some(seconds) = head.header("Retry-After").and_then(|v| v.trim().parse::<u64>().ok())
+        && let Some(seconds) = head
+            .header("Retry-After")
+            .and_then(|v| v.trim().parse::<u64>().ok())
     {
         return Duration::from_secs(seconds.clamp(1, 30));
     }
@@ -192,14 +204,18 @@ pub fn fetch_tags(repo: &str) -> (Vec<String>, Option<String>) {
     let url = format!("https://github.com/{repo}");
     // Single attempt: drop the second git ls-remote retry to save time.
     let mut command = std::process::Command::new("git");
-    command
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args([
-            "-c", "credential.interactive=false",
-            "-c", "http.lowSpeedLimit=1",
-            "-c", "http.lowSpeedTime=10",
-            "ls-remote", "--tags", "--refs", &url,
-        ]);
+    command.env("GIT_TERMINAL_PROMPT", "0").args([
+        "-c",
+        "credential.interactive=false",
+        "-c",
+        "http.lowSpeedLimit=1",
+        "-c",
+        "http.lowSpeedTime=10",
+        "ls-remote",
+        "--tags",
+        "--refs",
+        &url,
+    ]);
     let output = crate::run_with_timeout(&mut command, Duration::from_secs(20));
     match output {
         Ok(output) if output.status.success() => {
@@ -232,7 +248,11 @@ fn digest_of(versions: &[String]) -> String {
     sorted.sort();
     let mut hasher = Sha256::new();
     hasher.update(sorted.join("\n").as_bytes());
-    hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 pub fn fetch_repo(
@@ -420,8 +440,9 @@ where
                 let outcomes: Vec<FetchOutcome> = chunk
                     .par_iter()
                     .map(|(repo, etag)| {
-                        let cached_upstream =
-                            cached_ref.get(repo).and_then(|state| state.upstream.as_deref());
+                        let cached_upstream = cached_ref
+                            .get(repo)
+                            .and_then(|state| state.upstream.as_deref());
                         let mut outcome =
                             fetch_repo(repo, etag.as_deref(), prefer_atom, cached_upstream);
                         if outcome.upstream.is_none()
@@ -500,7 +521,10 @@ mod state_tests {
         // Unknown date: the base interval.
         assert_eq!(recheck_seconds("a/b", None, 12.0, now), base);
         // Different repositories get different offsets, within 25%.
-        let spreads: Vec<f64> = ["a/b", "c/d", "e/f", "g/h"].iter().map(|r| spread(r)).collect();
+        let spreads: Vec<f64> = ["a/b", "c/d", "e/f", "g/h"]
+            .iter()
+            .map(|r| spread(r))
+            .collect();
         assert!(spreads.iter().all(|s| (0.75..=1.25).contains(s)));
         assert!(spreads.windows(2).any(|w| (w[0] - w[1]).abs() > 0.01));
     }
@@ -513,13 +537,28 @@ mod state_tests {
 
     #[test]
     fn lasting_states_are_not_failures() {
-        assert_eq!(permanent_state("fatal: repository 'https://github.com/a/b/' not found", true), Some("missing"));
+        assert_eq!(
+            permanent_state(
+                "fatal: repository 'https://github.com/a/b/' not found",
+                true
+            ),
+            Some("missing")
+        );
         // Windows git asks for a password for a missing repo instead.
-        assert_eq!(permanent_state("fatal: unable to get password from user", true), Some("missing"));
+        assert_eq!(
+            permanent_state("fatal: unable to get password from user", true),
+            Some("missing")
+        );
         assert_eq!(permanent_state("no releases or tags", true), Some("empty"));
         // The feed answered, so "not found" is not about the repository.
-        assert_eq!(permanent_state("fatal: repository 'x' not found", false), None);
+        assert_eq!(
+            permanent_state("fatal: repository 'x' not found", false),
+            None
+        );
         assert_eq!(permanent_state("timed out", false), None);
-        assert_eq!(permanent_state("fatal: unable to access 'x': 403", true), None);
+        assert_eq!(
+            permanent_state("fatal: unable to access 'x': 403", true),
+            None
+        );
     }
 }

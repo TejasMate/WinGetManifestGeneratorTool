@@ -42,7 +42,10 @@ impl GitHub {
         asset_name: &str,
     ) -> Result<Option<AssetDigest>, GitHubError> {
         let release = self
-            .rest(Method::GET, &format!("repos/{owner}/{repo}/releases/tags/{tag}"))
+            .rest(
+                Method::GET,
+                &format!("repos/{owner}/{repo}/releases/tags/{tag}"),
+            )
             .send_json::<Release>()
             .await?;
 
@@ -79,7 +82,10 @@ mod tests {
 
     #[test]
     fn reads_a_sha256_digest() {
-        assert_eq!(parse_sha_256(&format!("sha256:{HASH}")).as_deref(), Some(HASH));
+        assert_eq!(
+            parse_sha_256(&format!("sha256:{HASH}")).as_deref(),
+            Some(HASH)
+        );
         assert_eq!(
             parse_sha_256(&format!("sha256:{}", HASH.to_uppercase())).as_deref(),
             Some(HASH)

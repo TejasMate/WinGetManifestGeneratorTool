@@ -25,7 +25,7 @@ pub struct Analyze {
         long = "hash",
         alias = "sha256",
         overrides_with = "hash",
-        help = "Hash the file and include it in the `InstallerSha256` field",
+        help = "Hash the file and include it in the `InstallerSha256` field"
     )]
     _no_hash: bool,
 
@@ -39,7 +39,12 @@ pub struct Analyze {
     hash: bool,
 
     #[cfg(debug_assertions)]
-    #[arg(long, alias = "sha256", overrides_with = "_no_hash", help = "Hash the file and include it in the `InstallerSha256` field")]
+    #[arg(
+        long,
+        alias = "sha256",
+        overrides_with = "_no_hash",
+        help = "Hash the file and include it in the `InstallerSha256` field"
+    )]
     hash: bool,
 
     #[cfg(debug_assertions)]

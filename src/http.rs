@@ -10,8 +10,8 @@
 //! another Tokio runtime without nested `block_on` panics.
 
 use std::io::Read;
-use std::sync::mpsc::{self, Receiver};
 use std::sync::OnceLock;
+use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 /// Bodies read into memory are capped (feeds, API answers).
@@ -147,7 +147,8 @@ impl Request {
     }
 
     fn send(self, body: Option<String>) -> Result<Response, Error> {
-        let (head_tx, head_rx) = mpsc::sync_channel::<Result<(Head, Receiver<std::io::Result<Vec<u8>>>), Error>>(1);
+        let (head_tx, head_rx) =
+            mpsc::sync_channel::<Result<(Head, Receiver<std::io::Result<Vec<u8>>>), Error>>(1);
         runtime().handle().spawn(async move {
             let http_client = client(self.follow_redirects);
             let req_method = match self.method {
@@ -229,7 +230,9 @@ impl Request {
             }
             None => {
                 FAILURES.with(|count| count.set(count.get() + 1));
-                Err(Error::Message("HTTP worker channel closed unexpectedly".into()))
+                Err(Error::Message(
+                    "HTTP worker channel closed unexpectedly".into(),
+                ))
             }
         }
     }
@@ -423,9 +426,7 @@ mod tests {
         assert!(is_nxdomain_message(
             "dns error: failed to lookup address information: nodename nor servname provided, or not known"
         ));
-        assert!(is_nxdomain_message(
-            "dns error: Name or service not known"
-        ));
+        assert!(is_nxdomain_message("dns error: Name or service not known"));
         assert!(is_nxdomain_message(
             "dns error: No such host is known. (os error 11001)"
         ));
@@ -452,10 +453,12 @@ mod tests {
             Err(Error::Status(404, head)) => assert_eq!(head.status, 404),
             other => panic!("expected 404, got {:?}", other.map(|r| r.status())),
         }
-        let head = head("https://github.com/cli/cli/releases/download/v2.40.0/gh_2.40.0_windows_amd64.msi")
-            .timeout(Duration::from_secs(30))
-            .call()
-            .unwrap();
+        let head = head(
+            "https://github.com/cli/cli/releases/download/v2.40.0/gh_2.40.0_windows_amd64.msi",
+        )
+        .timeout(Duration::from_secs(30))
+        .call()
+        .unwrap();
         assert!(head.header("content-length").is_some());
     }
 }

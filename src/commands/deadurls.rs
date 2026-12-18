@@ -199,7 +199,10 @@ pub fn run(args: DeadUrlArgs) -> Result<u8> {
         .collect();
     std::fs::write(
         args.out.join("dead_remove_commands.txt"),
-        commands.iter().map(|line| format!("{line}\n")).collect::<String>(),
+        commands
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>(),
     )?;
 
     let checked_ever = known.keys().filter(|url| urls.contains(*url)).count();
@@ -218,10 +221,16 @@ pub fn run(args: DeadUrlArgs) -> Result<u8> {
                 .map(str::trim)
                 .filter(|p| !p.is_empty())
                 .collect();
-            rows.retain(|row| patterns.iter().any(|p| config::glob_matches(p, &row.package_id)));
+            rows.retain(|row| {
+                patterns
+                    .iter()
+                    .any(|p| config::glob_matches(p, &row.package_id))
+            });
         }
         if !args.yes {
-            eprintln!("dead-urls --apply: dry run (verifies upstream & duplicate PRs without submitting); pass --yes to submit");
+            eprintln!(
+                "dead-urls --apply: dry run (verifies upstream & duplicate PRs without submitting); pass --yes to submit"
+            );
         }
         let token = config.token();
         Some(deadurl::apply_removals(

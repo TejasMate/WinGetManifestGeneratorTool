@@ -33,7 +33,10 @@ use crate::engine::{
         client::{GitHub, GitHubValues},
         package::{Package, Versioned},
         upstream,
-        utils::{PackagePath, pull_request::{Change, Changes}},
+        utils::{
+            PackagePath,
+            pull_request::{Change, Changes},
+        },
     },
     manifests::{Url, print_changes},
     prompts::optional_prompt,
@@ -46,7 +49,10 @@ use crate::engine::{
 #[derive(Parser)]
 #[command(about = "Add a version to a pre-existing package")]
 pub struct UpdateVersion {
-    #[arg(value_name = "PACKAGE_IDENTIFIER", help = "The package's unique identifier")]
+    #[arg(
+        value_name = "PACKAGE_IDENTIFIER",
+        help = "The package's unique identifier"
+    )]
     identifier: PackageIdentifier,
 
     #[arg(short = 'v', long = "version", help = "The package's version")]
@@ -95,7 +101,11 @@ pub struct UpdateVersion {
     #[arg(long, value_hint = clap::ValueHint::Url, help = "URL to the package's home page, replacing the previous version's")]
     package_url: Option<PackageUrl>,
 
-    #[arg(long, env = "PKGSCOUT_CREATED_WITH", help = "Name of external tool that invoked PkgScout")]
+    #[arg(
+        long,
+        env = "PKGSCOUT_CREATED_WITH",
+        help = "Name of external tool that invoked PkgScout"
+    )]
     created_with: Option<String>,
 
     #[arg(
@@ -133,7 +143,13 @@ pub struct UpdateVersion {
     #[arg(long, env, help = "Skip checking for existing pull requests")]
     skip_pr_check: bool,
 
-    #[arg(short, long, env = "GITHUB_TOKEN", hide_env_values = true, help = "GitHub personal access token with the `public_repo` scope")]
+    #[arg(
+        short,
+        long,
+        env = "GITHUB_TOKEN",
+        hide_env_values = true,
+        help = "GitHub personal access token with the `public_repo` scope"
+    )]
     token: Option<SecretString>,
 }
 
@@ -161,9 +177,7 @@ impl UpdateVersion {
             .map(|url| crate::engine::manifests::url::parse_installer_url(url))
             .collect::<std::result::Result<Vec<Url>, _>>()
             .map_err(|error| color_eyre::eyre::eyre!(error))?;
-        let release_notes_url = release_notes_url
-            .map(str::parse)
-            .transpose()?;
+        let release_notes_url = release_notes_url.map(str::parse).transpose()?;
         Ok(Self {
             identifier,
             version,
@@ -200,9 +214,7 @@ impl UpdateVersion {
                 .get_versioned_package_public(&identifier, &version)
                 .await?
         } else {
-            github
-                .get_versioned_package(&identifier, &version)
-                .await?
+            github.get_versioned_package(&identifier, &version).await?
         };
 
         println!(
@@ -393,7 +405,11 @@ impl UpdateVersion {
     }
 
     /// Submits a prepared update PR to GitHub and returns its URL.
-    pub async fn submit_prepared(&self, github: &GitHub, prepared: &PreparedUpdate) -> Result<String> {
+    pub async fn submit_prepared(
+        &self,
+        github: &GitHub,
+        prepared: &PreparedUpdate,
+    ) -> Result<String> {
         let pr_progress = ProgressBar::new_spinner().with_message(format!(
             "Creating a pull request for {} {}",
             self.identifier, self.version
@@ -423,7 +439,8 @@ impl UpdateVersion {
         // A dry run only reads public data, so it works without a token. A token still gives
         // GitHub release details and a higher rate limit, so use one when it is available.
         let token = if self.dry_run && self.token.is_none() {
-            TokenManager::stored_token().map(|token| secrecy::SecretString::new(token.into_boxed_str()))
+            TokenManager::stored_token()
+                .map(|token| secrecy::SecretString::new(token.into_boxed_str()))
         } else {
             self.token.take()
         };

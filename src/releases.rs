@@ -12,7 +12,7 @@
 //! All are public, read-only and need no token.
 
 use crate::planner::Release;
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -28,7 +28,9 @@ fn get(url: &str, accept: &str) -> Result<String> {
             .call()
         {
             Ok(response) => return Ok(response.into_string()?),
-            Err(crate::http::Error::Status(404, _)) => return Err(anyhow!("not found (404): {url}")),
+            Err(crate::http::Error::Status(404, _)) => {
+                return Err(anyhow!("not found (404): {url}"));
+            }
             Err(crate::http::Error::Status(code, _)) if code == 429 || code >= 500 => {
                 last = anyhow!("server error ({code}): {url}");
             }
@@ -45,7 +47,9 @@ pub(crate) fn encode(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
             _ => out.push_str(&format!("%{byte:02X}")),
         }
     }
@@ -92,7 +96,10 @@ pub fn gitlab_release_from(value: &serde_json::Value) -> Release {
         }
     }
     // An upcoming release is announced but not out yet.
-    release.draft = value.get("upcoming_release").and_then(|v| v.as_bool()).unwrap_or(false);
+    release.draft = value
+        .get("upcoming_release")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     release.published_at = value
         .get("released_at")
         .and_then(|v| v.as_str())
@@ -105,7 +112,8 @@ pub fn gitlab_release_from(value: &serde_json::Value) -> Release {
 }
 
 fn gitlab(url: &str, tag: &str) -> Result<Release> {
-    let (host, path) = gitlab_parts(url).ok_or_else(|| anyhow!("not a GitLab project URL: {url}"))?;
+    let (host, path) =
+        gitlab_parts(url).ok_or_else(|| anyhow!("not a GitLab project URL: {url}"))?;
     let api = format!(
         "https://{host}/api/v4/projects/{}/releases/{}",
         encode(&path),
@@ -121,16 +129,35 @@ fn gitlab(url: &str, tag: &str) -> Result<Release> {
 
 pub fn forge_release_from(value: &serde_json::Value) -> Release {
     let mut release = Release {
-        prerelease: value.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false),
-        draft: value.get("draft").and_then(|v| v.as_bool()).unwrap_or(false),
-        published_at: value.get("published_at").and_then(|v| v.as_str()).map(str::to_string),
-        page_url: value.get("html_url").and_then(|v| v.as_str()).map(str::to_string),
+        prerelease: value
+            .get("prerelease")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        draft: value
+            .get("draft")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        published_at: value
+            .get("published_at")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        page_url: value
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
         ..Release::default()
     };
-    for asset in value.get("assets").and_then(|v| v.as_array()).into_iter().flatten() {
+    for asset in value
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+    {
         if let Some(url) = asset.get("browser_download_url").and_then(|v| v.as_str()) {
             let size = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-            release.asset_info.insert(url.to_string(), (size, "uploaded".to_string()));
+            release
+                .asset_info
+                .insert(url.to_string(), (size, "uploaded".to_string()));
             release.assets.push(url.to_string());
         }
     }
@@ -138,8 +165,8 @@ pub fn forge_release_from(value: &serde_json::Value) -> Release {
 }
 
 fn forge(url: &str, tag: &str) -> Result<Release> {
-    let (host, owner, repo) =
-        crate::extra_sources::forge_repo(url).ok_or_else(|| anyhow!("not a Gitea/Forgejo repo URL: {url}"))?;
+    let (host, owner, repo) = crate::extra_sources::forge_repo(url)
+        .ok_or_else(|| anyhow!("not a Gitea/Forgejo repo URL: {url}"))?;
     let api = format!(
         "https://{host}/api/v1/repos/{owner}/{repo}/releases/tags/{}",
         encode(tag)
@@ -156,7 +183,8 @@ fn forge(url: &str, tag: &str) -> Result<Release> {
 /// project RSS feed, for example `/artha/1.0.5/artha_1.0.5.0.exe`.
 pub fn sourceforge_rss_files(xml: &str) -> Vec<(String, u64)> {
     let item = regex::Regex::new(r"(?s)<item>(.*?)</item>").expect("item regex");
-    let title = regex::Regex::new(r"(?s)<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</title>").expect("title regex");
+    let title = regex::Regex::new(r"(?s)<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</title>")
+        .expect("title regex");
     let size = regex::Regex::new(r#"filesize="(\d+)""#).expect("size regex");
     let mut files = Vec::new();
     for captures in item.captures_iter(xml) {
@@ -236,7 +264,9 @@ fn sourceforge(url: &str, tag: &str, version: &str) -> Result<Release> {
         release.assets.push(asset);
     }
     if release.assets.is_empty() {
-        return Err(anyhow!("no SourceForge files found for {version} in the project feed"));
+        return Err(anyhow!(
+            "no SourceForge files found for {version} in the project feed"
+        ));
     }
     release.asset_info = sizes;
     Ok(release)
@@ -259,10 +289,18 @@ mod tests {
         let release = gitlab_release_from(&value);
         assert_eq!(
             release.assets,
-            vec!["https://gitlab.com/gitlab-org/cli/-/releases/v1.140.0/downloads/glab_1.140.0_Windows_x86_64_installer.exe"]
+            vec![
+                "https://gitlab.com/gitlab-org/cli/-/releases/v1.140.0/downloads/glab_1.140.0_Windows_x86_64_installer.exe"
+            ]
         );
-        assert_eq!(release.page_url.as_deref(), Some("https://gitlab.com/gitlab-org/cli/-/releases/v1.140.0"));
-        assert_eq!(release.published_at.as_deref(), Some("2026-12-01T10:00:00Z"));
+        assert_eq!(
+            release.page_url.as_deref(),
+            Some("https://gitlab.com/gitlab-org/cli/-/releases/v1.140.0")
+        );
+        assert_eq!(
+            release.published_at.as_deref(),
+            Some("2026-12-01T10:00:00Z")
+        );
         assert!(!release.draft);
     }
 
@@ -286,15 +324,26 @@ mod tests {
           <item><title><![CDATA[/artha/1.0.3/artha_1.0.3.0.exe]]></title><media:content filesize="2000000"/></item>
         </channel></rss>"#;
         let files = sourceforge_rss_files(xml);
-        assert_eq!(files[0], ("/artha/1.0.5/artha_1.0.5.0.exe".to_string(), 2_048_000));
+        assert_eq!(
+            files[0],
+            ("/artha/1.0.5/artha_1.0.5.0.exe".to_string(), 2_048_000)
+        );
         assert!(path_has_version(&files[0].0, "1.0.5"));
         assert!(!path_has_version(&files[1].0, "1.0.5"));
         assert_eq!(
-            sourceforge_url("artha", &files[0].0, "https://sourceforge.net/projects/artha/files/artha/1.0.3/artha_1.0.3.0.exe/download"),
+            sourceforge_url(
+                "artha",
+                &files[0].0,
+                "https://sourceforge.net/projects/artha/files/artha/1.0.3/artha_1.0.3.0.exe/download"
+            ),
             "https://sourceforge.net/projects/artha/files/artha/1.0.5/artha_1.0.5.0.exe/download"
         );
         assert_eq!(
-            sourceforge_url("xampp", "/XAMPP Windows/8.1.26/x.exe", "https://downloads.sourceforge.net/project/xampp/XAMPP%20Windows/8.1.25/x.exe"),
+            sourceforge_url(
+                "xampp",
+                "/XAMPP Windows/8.1.26/x.exe",
+                "https://downloads.sourceforge.net/project/xampp/XAMPP%20Windows/8.1.25/x.exe"
+            ),
             "https://downloads.sourceforge.net/project/xampp/XAMPP%20Windows/8.1.26/x.exe"
         );
     }

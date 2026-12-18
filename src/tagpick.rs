@@ -16,8 +16,22 @@ const GENERIC_PREFIXES: [&str; 6] = ["", "v", "r", "rel", "release", "version"];
 
 /// Words that mark a prerelease or a build that is not a stable release.
 const UNSTABLE_WORDS: [&str; 16] = [
-    "alpha", "beta", "rc", "pre", "preview", "dev", "nightly", "canary", "snapshot", "insider",
-    "unstable", "test", "experimental", "edge", "next", "prerelease",
+    "alpha",
+    "beta",
+    "rc",
+    "pre",
+    "preview",
+    "dev",
+    "nightly",
+    "canary",
+    "snapshot",
+    "insider",
+    "unstable",
+    "test",
+    "experimental",
+    "edge",
+    "next",
+    "prerelease",
 ];
 
 /// A tag chosen for one package.
@@ -90,7 +104,11 @@ fn major(version: &str) -> Option<String> {
         return None;
     }
     let trimmed = digits.trim_start_matches('0');
-    Some(if trimmed.is_empty() { "0".to_string() } else { trimmed.to_string() })
+    Some(if trimmed.is_empty() {
+        "0".to_string()
+    } else {
+        trimmed.to_string()
+    })
 }
 
 /// Leading numbers of a version (`8.1.25-0` gives 8, 1, 25), without
@@ -103,7 +121,11 @@ fn leading_numbers(version: &str) -> Vec<String> {
             break;
         }
         let trimmed = digits.trim_start_matches('0');
-        out.push(if trimmed.is_empty() { "0".to_string() } else { trimmed.to_string() });
+        out.push(if trimmed.is_empty() {
+            "0".to_string()
+        } else {
+            trimmed.to_string()
+        });
         if digits.len() != part.len() {
             break;
         }
@@ -123,9 +145,12 @@ pub fn pinned_parts(package_id: &str, current: &str, siblings_differ: bool) -> u
     let mut pinned = 0;
     for length in (1..=numbers.len()).rev() {
         let wanted = &numbers[..length];
-        let found = segments
-            .windows(length)
-            .any(|window| window.iter().zip(wanted).all(|(segment, number)| segment == number));
+        let found = segments.windows(length).any(|window| {
+            window
+                .iter()
+                .zip(wanted)
+                .all(|(segment, number)| segment == number)
+        });
         if found {
             pinned = length;
             break;
@@ -171,14 +196,30 @@ fn with_style_prefix(body: &str, current: &str) -> String {
 /// Words after a version that only describe the build, not a different
 /// product: `v3.0.48-release`, `v1.0.2-windows`. Dropped from the version.
 const NEUTRAL_SUFFIXES: [&str; 15] = [
-    "stable", "release", "final", "ga", "windows", "win", "win64", "win32", "x64", "x86", "amd64",
-    "msvc", "installer", "setup", "msi",
+    "stable",
+    "release",
+    "final",
+    "ga",
+    "windows",
+    "win",
+    "win64",
+    "win32",
+    "x64",
+    "x86",
+    "amd64",
+    "msvc",
+    "installer",
+    "setup",
+    "msi",
 ];
 
 /// Revision or build counters written after the version (`-r1`, `-build3`,
 /// `-m2`, `-p1`, `-u5`): part of the version, not a word.
 fn is_revision(word: &str) -> bool {
-    let letters: String = word.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+    let letters: String = word
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect();
     let rest = &word[letters.len()..];
     !rest.is_empty()
         && rest.chars().all(|c| c.is_ascii_digit())
@@ -196,7 +237,10 @@ fn split_suffix(body: &str) -> (&str, Option<String>) {
     let is_word = word.len() >= 2
         && word.starts_with(|c: char| c.is_ascii_alphabetic())
         && word.chars().all(|c| c.is_ascii_alphanumeric());
-    if is_word && core.ends_with(|c: char| c.is_ascii_digit()) && !is_revision(&word.to_ascii_lowercase()) {
+    if is_word
+        && core.ends_with(|c: char| c.is_ascii_digit())
+        && !is_revision(&word.to_ascii_lowercase())
+    {
         (core, Some(word.to_ascii_lowercase()))
     } else {
         (body, None)
@@ -220,8 +264,14 @@ fn suffix_rule(word: &str, package_id: &str, current: &str) -> Suffix {
     // whether a prerelease is acceptable was decided by the Unstable rule.
     // A word WinGet already uses is kept, counter included (`-stable2`
     // after `-stable1`).
-    let stem = |text: &str| text.trim_end_matches(|c: char| c.is_ascii_digit()).to_string();
-    let same_stem = current_word.as_deref().map(|current| stem(current) == stem(word)).unwrap_or(false);
+    let stem = |text: &str| {
+        text.trim_end_matches(|c: char| c.is_ascii_digit())
+            .to_string()
+    };
+    let same_stem = current_word
+        .as_deref()
+        .map(|current| stem(current) == stem(word))
+        .unwrap_or(false);
     if same_stem || is_unstable(word) {
         return Suffix::Keep;
     }
@@ -255,7 +305,12 @@ pub enum Reject {
 /// `siblings_differ`: other packages fed by the same repository sit on a
 /// different major, so this one keeps its major. Lines named in the
 /// identifier are always kept (see [`pinned_parts`]).
-pub fn judge(tag: &str, package_id: &str, current: &str, siblings_differ: bool) -> Result<String, Reject> {
+pub fn judge(
+    tag: &str,
+    package_id: &str,
+    current: &str,
+    siblings_differ: bool,
+) -> Result<String, Reject> {
     let (prefix, body) = split_prefix(tag);
     if body.is_empty() {
         return Err(Reject::NoDigits);
@@ -338,16 +393,22 @@ pub fn pick_with_pattern(
 ) -> Decision {
     let by_rules = pick(tags, package_id, current, siblings_differ);
     let Some(pattern) = pattern.filter(|pattern| pattern.confident()) else {
-        return Decision { pick: by_rules, review: None };
+        return Decision {
+            pick: by_rules,
+            review: None,
+        };
     };
     let mut best: Option<Pick> = None;
     for tag in tags {
-        let Some(value) = pattern.extract(tag) else { continue };
+        let Some(value) = pattern.extract(tag) else {
+            continue;
+        };
         if is_unstable(&value) && !is_unstable(current) {
             continue;
         }
         let version = with_style_prefix(&clean_body(&value), current);
-        let Ok(version) = judge_version(&value, version, package_id, current, siblings_differ) else {
+        let Ok(version) = judge_version(&value, version, package_id, current, siblings_differ)
+        else {
             continue;
         };
         let newer = best
@@ -355,11 +416,17 @@ pub fn pick_with_pattern(
             .map(|existing| compare_versions(&version, &existing.version) == Ordering::Greater)
             .unwrap_or(true);
         if newer {
-            best = Some(Pick { tag: tag.clone(), version });
+            best = Some(Pick {
+                tag: tag.clone(),
+                version,
+            });
         }
     }
     match (best, by_rules) {
-        (Some(found), _) => Decision { pick: Some(found), review: None },
+        (Some(found), _) => Decision {
+            pick: Some(found),
+            review: None,
+        },
         (None, Some(other)) => Decision {
             review: Some(format!(
                 "tag {} does not fit this package's tag history ({})",
@@ -368,7 +435,10 @@ pub fn pick_with_pattern(
             )),
             pick: Some(other),
         },
-        (None, None) => Decision { pick: None, review: None },
+        (None, None) => Decision {
+            pick: None,
+            review: None,
+        },
     }
 }
 
@@ -377,7 +447,12 @@ pub fn pick_with_pattern(
 /// `siblings_differ` is true when other packages fed by the same repository
 /// sit on a different major version; then each package stays on its own
 /// major line, as it does when the identifier names the major.
-pub fn pick(tags: &[String], package_id: &str, current: &str, siblings_differ: bool) -> Option<Pick> {
+pub fn pick(
+    tags: &[String],
+    package_id: &str,
+    current: &str,
+    siblings_differ: bool,
+) -> Option<Pick> {
     // The newest tag overall, and the newest whose version fits WinGet's
     // style for this package. The fitting one wins: a newer tag in another
     // style would only go to review while a usable update exists.
@@ -462,7 +537,10 @@ pub fn fit_style(new: &str, current: &str) -> Result<String, String> {
         // Pad when WinGet's extra parts are all zero (`1.25.3131.0`);
         // otherwise a plain dotted version with fewer parts is still fine
         // (`3.3.1` -> `3.4`, `1.3.8.6` -> `1.4.0`).
-        if current_parts[new_parts..].iter().all(|part| part.trim_start_matches('0').is_empty()) {
+        if current_parts[new_parts..]
+            .iter()
+            .all(|part| part.trim_start_matches('0').is_empty())
+        {
             let mut padded = new.to_string();
             for _ in new_parts..current_parts.len() {
                 padded.push_str(".0");
@@ -496,9 +574,18 @@ mod tests {
 
     #[test]
     fn rejects_prereleases_unless_current_is_one() {
-        assert_eq!(judge("v2.0.0-beta.1", "A.B", "1.9.0", false), Err(Reject::Unstable));
-        assert_eq!(judge("v2.0.0-rc1", "A.B", "1.9.0", false), Err(Reject::Unstable));
-        assert_eq!(judge("2.0.0b3", "A.B", "1.9.0", false), Err(Reject::Unstable));
+        assert_eq!(
+            judge("v2.0.0-beta.1", "A.B", "1.9.0", false),
+            Err(Reject::Unstable)
+        );
+        assert_eq!(
+            judge("v2.0.0-rc1", "A.B", "1.9.0", false),
+            Err(Reject::Unstable)
+        );
+        assert_eq!(
+            judge("2.0.0b3", "A.B", "1.9.0", false),
+            Err(Reject::Unstable)
+        );
         assert_eq!(
             judge("v2.0.0-beta.2", "A.B", "2.0.0-beta.1", false),
             Ok("2.0.0-beta.2".to_string())
@@ -507,16 +594,32 @@ mod tests {
 
     #[test]
     fn rejects_other_components_and_nightlies() {
-        assert_eq!(judge("sdk-v5.0", "Foo.App", "1.4.2", false), Err(Reject::Prefix));
-        assert_eq!(judge("nightly-20240101", "Foo.App", "3.2.1", false), Err(Reject::Prefix));
-        assert_eq!(judge("20240101", "Foo.App", "3.2.1", false), Err(Reject::Shape));
+        assert_eq!(
+            judge("sdk-v5.0", "Foo.App", "1.4.2", false),
+            Err(Reject::Prefix)
+        );
+        assert_eq!(
+            judge("nightly-20240101", "Foo.App", "3.2.1", false),
+            Err(Reject::Prefix)
+        );
+        assert_eq!(
+            judge("20240101", "Foo.App", "3.2.1", false),
+            Err(Reject::Shape)
+        );
         // A component prefix that names the package is accepted.
-        assert_eq!(judge("cli-v2.3", "Foo.FooCli", "2.2", false), Ok("2.3".to_string()));
+        assert_eq!(
+            judge("cli-v2.3", "Foo.FooCli", "2.2", false),
+            Ok("2.3".to_string())
+        );
     }
 
     #[test]
     fn keeps_major_line_when_pinned() {
-        let list = tags(&["sapmachine-17.0.10", "sapmachine-21.0.2", "sapmachine-22.0.1"]);
+        let list = tags(&[
+            "sapmachine-17.0.10",
+            "sapmachine-21.0.2",
+            "sapmachine-22.0.1",
+        ]);
         let picked = pick(&list, "SAP.SapMachine.17.JDK", "17.0.9", false).unwrap();
         assert_eq!(picked.version, "17.0.10");
         assert_eq!(picked.tag, "sapmachine-17.0.10");
@@ -530,14 +633,29 @@ mod tests {
 
     #[test]
     fn keeps_lines_named_in_the_identifier() {
-        assert_eq!(pinned_parts("ApacheFriends.Xampp.8.1", "8.1.25-0", false), 2);
+        assert_eq!(
+            pinned_parts("ApacheFriends.Xampp.8.1", "8.1.25-0", false),
+            2
+        );
         assert_eq!(pinned_parts("Python.Python.3.12", "3.12.7", false), 2);
         assert_eq!(pinned_parts("SAP.SapMachine.17.JDK", "17.0.9", false), 1);
-        assert_eq!(pinned_parts("Microsoft.VisualStudio.2022.Community", "17.12.3", false), 0);
+        assert_eq!(
+            pinned_parts("Microsoft.VisualStudio.2022.Community", "17.12.3", false),
+            0
+        );
         assert_eq!(pinned_parts("Foo.App", "1.1", true), 1);
-        assert_eq!(judge("8.2.12", "ApacheFriends.Xampp.8.1", "8.1.25-0", false), Err(Reject::MajorLine));
-        assert_eq!(judge("8.1.26", "ApacheFriends.Xampp.8.1", "8.1.25", false), Ok("8.1.26".to_string()));
-        assert_eq!(judge("v3.13.0", "Python.Python.3.12", "3.12.7", false), Err(Reject::MajorLine));
+        assert_eq!(
+            judge("8.2.12", "ApacheFriends.Xampp.8.1", "8.1.25-0", false),
+            Err(Reject::MajorLine)
+        );
+        assert_eq!(
+            judge("8.1.26", "ApacheFriends.Xampp.8.1", "8.1.25", false),
+            Ok("8.1.26".to_string())
+        );
+        assert_eq!(
+            judge("v3.13.0", "Python.Python.3.12", "3.12.7", false),
+            Err(Reject::MajorLine)
+        );
     }
 
     #[test]
@@ -548,27 +666,74 @@ mod tests {
         assert_eq!((app.tag.as_str(), app.version.as_str()), ("v0.1", "0.1"));
         // The CLI package takes its own suffix, without the word.
         let cli = pick(&tags(&["v0.2-cli", "v0.1"]), "Foo.AppCli", "0.1", false).unwrap();
-        assert_eq!((cli.tag.as_str(), cli.version.as_str()), ("v0.2-cli", "0.2"));
+        assert_eq!(
+            (cli.tag.as_str(), cli.version.as_str()),
+            ("v0.2-cli", "0.2")
+        );
         // Build words are dropped.
-        assert_eq!(judge("v3.0.48-release", "Blueprint.Ricochet", "3.0.41", false), Ok("3.0.48".to_string()));
-        assert_eq!(judge("v1.0.3-windows", "Burke.ResizeMe", "1.0.2", false), Ok("1.0.3".to_string()));
+        assert_eq!(
+            judge("v3.0.48-release", "Blueprint.Ricochet", "3.0.41", false),
+            Ok("3.0.48".to_string())
+        );
+        assert_eq!(
+            judge("v1.0.3-windows", "Burke.ResizeMe", "1.0.2", false),
+            Ok("1.0.3".to_string())
+        );
         // Variants are another component.
-        assert_eq!(judge("v3.9.5-Wikivoyage", "Kiwix.KiwixJS", "3.9.3", false), Err(Reject::Component));
+        assert_eq!(
+            judge("v3.9.5-Wikivoyage", "Kiwix.KiwixJS", "3.9.3", false),
+            Err(Reject::Component)
+        );
         // WinGet keeps the word itself: so do we.
-        assert_eq!(judge("1.6-stable", "Euva.EUVA", "1.5-stable", false), Ok("1.6-stable".to_string()));
-        assert_eq!(judge("v3.0.2-stable2", "L.RobotRunner", "3.0.2-stable1", false), Ok("3.0.2-stable2".to_string()));
+        assert_eq!(
+            judge("1.6-stable", "Euva.EUVA", "1.5-stable", false),
+            Ok("1.6-stable".to_string())
+        );
+        assert_eq!(
+            judge("v3.0.2-stable2", "L.RobotRunner", "3.0.2-stable1", false),
+            Ok("3.0.2-stable2".to_string())
+        );
         // Prerelease words stay in the version for prerelease packages.
-        assert_eq!(judge("0.1.44-beta", "Nuvio.NuvioDesktop", "0.1.43-alpha", false), Ok("0.1.44-beta".to_string()));
-        assert_eq!(judge("release-4.0.2-beta1", "GitHub.GitHubDesktop.Beta", "3.7.3-beta2", false), Ok("4.0.2-beta1".to_string()));
+        assert_eq!(
+            judge("0.1.44-beta", "Nuvio.NuvioDesktop", "0.1.43-alpha", false),
+            Ok("0.1.44-beta".to_string())
+        );
+        assert_eq!(
+            judge(
+                "release-4.0.2-beta1",
+                "GitHub.GitHubDesktop.Beta",
+                "3.7.3-beta2",
+                false
+            ),
+            Ok("4.0.2-beta1".to_string())
+        );
         // ...and a beta channel takes the newest tag, not an older beta.
-        let beta = pick(&tags(&["v0.14.4", "v0.14.4b4"]), "ActivityWatch.ActivityWatch.Beta", "0.14.0b8", false).unwrap();
+        let beta = pick(
+            &tags(&["v0.14.4", "v0.14.4b4"]),
+            "ActivityWatch.ActivityWatch.Beta",
+            "0.14.0b8",
+            false,
+        )
+        .unwrap();
         assert_eq!(beta.tag, "v0.14.4");
         // Installer words describe the build; revision counters stay.
-        assert_eq!(judge("4.16.17-installer", "emoacht.Monitorian", "4.16.16", false), Ok("4.16.17".to_string()));
-        assert_eq!(judge("v26.10.9-r1", "Barkure.Orayo", "26.5.18-r2", false), Ok("26.10.9-r1".to_string()));
-        assert_eq!(judge("v4.2.0-linux", "Intercept.ProxyBridge", "4.1.0", false), Err(Reject::Component));
+        assert_eq!(
+            judge("4.16.17-installer", "emoacht.Monitorian", "4.16.16", false),
+            Ok("4.16.17".to_string())
+        );
+        assert_eq!(
+            judge("v26.10.9-r1", "Barkure.Orayo", "26.5.18-r2", false),
+            Ok("26.10.9-r1".to_string())
+        );
+        assert_eq!(
+            judge("v4.2.0-linux", "Intercept.ProxyBridge", "4.1.0", false),
+            Err(Reject::Component)
+        );
         // Letters glued to the version are not suffix words.
-        assert_eq!(judge("1.2.4a", "A.B", "1.2.3a", false), Ok("1.2.4a".to_string()));
+        assert_eq!(
+            judge("1.2.4a", "A.B", "1.2.3a", false),
+            Ok("1.2.4a".to_string())
+        );
     }
 
     #[test]
@@ -577,7 +742,12 @@ mod tests {
         // `2.0-hotfix` names no component of `A.B`, so it is rejected.
         assert_eq!(pick(&tags, "A.B", "1.8", false).unwrap().version, "1.9");
         let tags = vec!["25.0.6+6".to_string(), "25.0.6.7".to_string()];
-        assert_eq!(pick(&tags, "SAP.SapMachine.25.JDK", "25.0.5.256", false).unwrap().version, "25.0.6.7");
+        assert_eq!(
+            pick(&tags, "SAP.SapMachine.25.JDK", "25.0.5.256", false)
+                .unwrap()
+                .version,
+            "25.0.6.7"
+        );
     }
 
     #[test]
@@ -598,7 +768,10 @@ mod tests {
 
     #[test]
     fn fits_version_style() {
-        assert_eq!(fit_style("1.26.3133", "1.25.3131.0").unwrap(), "1.26.3133.0");
+        assert_eq!(
+            fit_style("1.26.3133", "1.25.3131.0").unwrap(),
+            "1.26.3133.0"
+        );
         assert_eq!(fit_style("0.103.3501", "0.102.3101").unwrap(), "0.103.3501");
         assert_eq!(fit_style("2.1.1", "2.1").unwrap(), "2.1.1");
         assert!(fit_style("25.0.6+6", "25.0.5.256").is_err());
@@ -607,11 +780,17 @@ mod tests {
         assert_eq!(fit_style("1.4.0", "1.3.8.6").unwrap(), "1.4.0");
         assert!(fit_style("1.2.4-hotfix", "1.2.3").is_err());
         assert_eq!(fit_style("v1.3.0", "v1.2.0").unwrap(), "v1.3.0");
-        assert_eq!(fit_style("2.0.0-beta.2", "2.0.0-beta.1").unwrap(), "2.0.0-beta.2");
+        assert_eq!(
+            fit_style("2.0.0-beta.2", "2.0.0-beta.1").unwrap(),
+            "2.0.0-beta.2"
+        );
     }
 
     #[test]
     fn equal_after_cleaning_is_not_newer() {
-        assert_eq!(judge("v1.0.0", "A.B", "1.0.0.0", false), Err(Reject::NotNewer));
+        assert_eq!(
+            judge("v1.0.0", "A.B", "1.0.0.0", false),
+            Err(Reject::NotNewer)
+        );
     }
 }

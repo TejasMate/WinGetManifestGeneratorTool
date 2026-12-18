@@ -86,9 +86,11 @@ pub fn parse_installer_url(value: &str) -> Result<Url, String> {
         .map_err(|error: ParseError| error.to_string())?;
 
     if has_second_url(url.as_str()) {
-        return Err("a value holds more than one URL, but each installer URL must be passed as \
+        return Err(
+            "a value holds more than one URL, but each installer URL must be passed as \
                     its own argument"
-            .to_owned());
+                .to_owned(),
+        );
     }
 
     Ok(url)

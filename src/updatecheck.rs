@@ -32,7 +32,9 @@ pub fn finish(handle: Option<std::thread::JoinHandle<Option<String>>>) {
 
 fn enabled() -> bool {
     std::env::var_os("PKGSCOUT_NO_UPDATE_CHECK").is_none()
-        && std::env::var("CI").map(|value| value != "true").unwrap_or(true)
+        && std::env::var("CI")
+            .map(|value| value != "true")
+            .unwrap_or(true)
         && std::io::stderr().is_terminal()
 }
 
@@ -61,7 +63,10 @@ fn newer_release() -> Option<String> {
 
 fn fetch_latest() -> Option<String> {
     let response = crate::http::get(RELEASES_URL)
-        .set("User-Agent", concat!("pkgscout/", env!("CARGO_PKG_VERSION")))
+        .set(
+            "User-Agent",
+            concat!("pkgscout/", env!("CARGO_PKG_VERSION")),
+        )
         .set("Accept", "application/vnd.github+json")
         .timeout(Duration::from_secs(3))
         .call()

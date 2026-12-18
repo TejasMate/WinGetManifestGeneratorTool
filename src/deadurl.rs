@@ -49,7 +49,11 @@ fn from_error(error: crate::http::Error) -> Health {
 /// Redirects are followed.
 pub fn check_url(url: &str, timeout_seconds: u64) -> Health {
     let limit = Duration::from_secs(timeout_seconds);
-    let head = match crate::http::head(url).set("User-Agent", USER_AGENT).timeout(limit).call() {
+    let head = match crate::http::head(url)
+        .set("User-Agent", USER_AGENT)
+        .timeout(limit)
+        .call()
+    {
         Ok(_) => return Health::Ok,
         Err(error) => from_error(error),
     };
@@ -181,15 +185,18 @@ pub fn due(
         .iter()
         .filter_map(|url| match known.get(url) {
             None => Some((1, 0.0, url.clone())),
-            Some(health) if health.fail_since.is_some() => {
-                (now - health.checked_epoch >= failing_hours * 3600.0).then(|| (0, health.checked_epoch, url.clone()))
-            }
-            Some(health) => {
-                (now - health.checked_epoch >= healthy_days * DAY).then(|| (2, health.checked_epoch, url.clone()))
-            }
+            Some(health) if health.fail_since.is_some() => (now - health.checked_epoch
+                >= failing_hours * 3600.0)
+                .then(|| (0, health.checked_epoch, url.clone())),
+            Some(health) => (now - health.checked_epoch >= healthy_days * DAY)
+                .then(|| (2, health.checked_epoch, url.clone())),
         })
         .collect();
-    list.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+    list.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(a.1.total_cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
     list.into_iter().map(|(_, _, url)| url).collect()
 }
 
@@ -205,13 +212,23 @@ pub struct RunOptions {
 
 /// Check the due URLs within the limits and save every result as it comes.
 /// Returns (checked, failed now).
-pub fn run_checks(state: &State, urls: &HashSet<String>, options: &RunOptions) -> anyhow::Result<(usize, usize)> {
+pub fn run_checks(
+    state: &State,
+    urls: &HashSet<String>,
+    options: &RunOptions,
+) -> anyhow::Result<(usize, usize)> {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{mpsc, Condvar, Mutex};
+    use std::sync::{Condvar, Mutex, mpsc};
 
     let known = state.url_health_all();
     let now = crate::now_epoch();
-    let mut list = due(urls, &known, now, options.failing_hours, options.healthy_days);
+    let mut list = due(
+        urls,
+        &known,
+        now,
+        options.failing_hours,
+        options.healthy_days,
+    );
     let total_due = list.len();
     list.truncate(options.max_urls);
     eprintln!(
@@ -234,30 +251,32 @@ pub fn run_checks(state: &State, urls: &HashSet<String>, options: &RunOptions) -
         for _ in 0..options.workers.max(1) {
             let sender = sender.clone();
             let (queue, next, open, freed) = (&queue, &next, &open, &freed);
-            scope.spawn(move || loop {
-                if started.elapsed().as_secs_f64() > options.minutes * 60.0 {
-                    break;
-                }
-                let index = next.fetch_add(1, Ordering::SeqCst);
-                let Some(url) = queue.get(index) else { break };
-                let host = host_of(url);
-                {
-                    let mut counts = open.lock().unwrap();
-                    while counts.get(&host).copied().unwrap_or(0) >= options.per_host.max(1) {
-                        counts = freed.wait(counts).unwrap();
+            scope.spawn(move || {
+                loop {
+                    if started.elapsed().as_secs_f64() > options.minutes * 60.0 {
+                        break;
                     }
-                    *counts.entry(host.clone()).or_default() += 1;
-                }
-                let health = check_url(url, options.timeout_seconds);
-                {
-                    let mut counts = open.lock().unwrap();
-                    if let Some(count) = counts.get_mut(&host) {
-                        *count -= 1;
+                    let index = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(url) = queue.get(index) else { break };
+                    let host = host_of(url);
+                    {
+                        let mut counts = open.lock().unwrap();
+                        while counts.get(&host).copied().unwrap_or(0) >= options.per_host.max(1) {
+                            counts = freed.wait(counts).unwrap();
+                        }
+                        *counts.entry(host.clone()).or_default() += 1;
                     }
-                    freed.notify_all();
-                }
-                if sender.send((url.clone(), health)).is_err() {
-                    break;
+                    let health = check_url(url, options.timeout_seconds);
+                    {
+                        let mut counts = open.lock().unwrap();
+                        if let Some(count) = counts.get_mut(&host) {
+                            *count -= 1;
+                        }
+                        freed.notify_all();
+                    }
+                    if sender.send((url.clone(), health)).is_err() {
+                        break;
+                    }
                 }
             });
         }
@@ -269,18 +288,27 @@ pub fn run_checks(state: &State, urls: &HashSet<String>, options: &RunOptions) -
             if health != Health::Ok {
                 failed += 1;
             }
-            pending.push((url.clone(), next_health(known.get(&url), &health, crate::now_epoch())));
+            pending.push((
+                url.clone(),
+                next_health(known.get(&url), &health, crate::now_epoch()),
+            ));
             if pending.len() >= 200 {
                 state.save_url_health(&pending)?;
                 pending.clear();
-                eprintln!("dead-urls: {checked} checked, {failed} failed ({:.0}s)", started.elapsed().as_secs_f64());
+                eprintln!(
+                    "dead-urls: {checked} checked, {failed} failed ({:.0}s)",
+                    started.elapsed().as_secs_f64()
+                );
             }
         }
         state.save_url_health(&pending)?;
         Ok(())
     })?;
     if checked < queue.len() {
-        eprintln!("dead-urls: time budget of {} minutes reached", options.minutes);
+        eprintln!(
+            "dead-urls: time budget of {} minutes reached",
+            options.minutes
+        );
     }
     Ok((checked, failed))
 }
@@ -316,7 +344,10 @@ pub fn version_rows(
 ) -> Vec<VersionRow> {
     let mut urls_of: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     for (package_id, version, url) in entries {
-        urls_of.entry((package_id.clone(), version.clone())).or_default().push(url.clone());
+        urls_of
+            .entry((package_id.clone(), version.clone()))
+            .or_default()
+            .push(url.clone());
     }
     let mut rows = Vec::new();
     for ((package_id, version), urls) in &urls_of {
@@ -349,11 +380,15 @@ pub fn version_rows(
     }
     let mut versions_per_package: HashMap<String, usize> = HashMap::new();
     for (package_id, _) in urls_of.keys() {
-        *versions_per_package.entry(package_id.to_ascii_lowercase()).or_default() += 1;
+        *versions_per_package
+            .entry(package_id.to_ascii_lowercase())
+            .or_default() += 1;
     }
     let mut reported: HashMap<String, usize> = HashMap::new();
     for row in &rows {
-        *reported.entry(row.package_id.to_ascii_lowercase()).or_default() += 1;
+        *reported
+            .entry(row.package_id.to_ascii_lowercase())
+            .or_default() += 1;
     }
     for row in &mut rows {
         let lower = row.package_id.to_ascii_lowercase();
@@ -509,7 +544,13 @@ pub fn apply_removals(
                 }) {
                     let detail = format!("{} removal PR already exists: {}", hit.status(), hit.url);
                     eprintln!("{label}: skip: {detail}");
-                    state.set_removal_result(&row.package_id, &row.version, "skipped", &detail, Some(&hit.url))?;
+                    state.set_removal_result(
+                        &row.package_id,
+                        &row.version,
+                        "skipped",
+                        &detail,
+                        Some(&hit.url),
+                    )?;
                     summary.skipped += 1;
                     summary.results.push(RemovalResultItem {
                         package_id: row.package_id.clone(),
@@ -538,7 +579,8 @@ pub fn apply_removals(
         }
 
         let reason = removal_reason(row);
-        let remover = match RemoveVersion::for_apply(&row.package_id, &row.version, reason.clone()) {
+        let remover = match RemoveVersion::for_apply(&row.package_id, &row.version, reason.clone())
+        {
             Ok(r) => r,
             Err(err) => {
                 let detail = format!("invalid package/version: {err}");
@@ -560,9 +602,18 @@ pub fn apply_removals(
         if !submit {
             match rt.block_on(remover.verify_exists(github)) {
                 Ok(true) => {
-                    let detail = format!("verified upstream; ready to remove ({})", remover.reason().unwrap_or(&reason));
+                    let detail = format!(
+                        "verified upstream; ready to remove ({})",
+                        remover.reason().unwrap_or(&reason)
+                    );
                     eprintln!("{label}: dry-run ({detail})");
-                    state.set_removal_result(&row.package_id, &row.version, "dry-run", &detail, None)?;
+                    state.set_removal_result(
+                        &row.package_id,
+                        &row.version,
+                        "dry-run",
+                        &detail,
+                        None,
+                    )?;
                     summary.dry_run += 1;
                     summary.results.push(RemovalResultItem {
                         package_id: row.package_id.clone(),
@@ -575,7 +626,13 @@ pub fn apply_removals(
                 Ok(false) => {
                     let detail = "version no longer exists upstream".to_string();
                     eprintln!("{label}: skip: {detail}");
-                    state.set_removal_result(&row.package_id, &row.version, "skipped", &detail, None)?;
+                    state.set_removal_result(
+                        &row.package_id,
+                        &row.version,
+                        "skipped",
+                        &detail,
+                        None,
+                    )?;
                     summary.skipped += 1;
                     summary.results.push(RemovalResultItem {
                         package_id: row.package_id.clone(),
@@ -588,7 +645,13 @@ pub fn apply_removals(
                 Err(err) => {
                     let detail = format!("upstream check failed: {err:#}");
                     eprintln!("{label}: failed ({detail})");
-                    state.set_removal_result(&row.package_id, &row.version, "failed", &detail, None)?;
+                    state.set_removal_result(
+                        &row.package_id,
+                        &row.version,
+                        "failed",
+                        &detail,
+                        None,
+                    )?;
                     summary.failed += 1;
                     summary.results.push(RemovalResultItem {
                         package_id: row.package_id.clone(),
@@ -609,7 +672,13 @@ pub fn apply_removals(
         match rt.block_on(remover.submit_removal(github, &reason)) {
             Ok(pr_url) => {
                 eprintln!("{label}: submitted removal PR {pr_url}");
-                state.set_removal_result(&row.package_id, &row.version, "submitted", &reason, Some(&pr_url))?;
+                state.set_removal_result(
+                    &row.package_id,
+                    &row.version,
+                    "submitted",
+                    &reason,
+                    Some(&pr_url),
+                )?;
                 summary.submitted += 1;
                 summary.results.push(RemovalResultItem {
                     package_id: row.package_id.clone(),
@@ -635,7 +704,10 @@ pub fn apply_removals(
         }
     }
 
-    if github_client.as_ref().is_some_and(|(_, _, used_keyring)| *used_keyring) {
+    if github_client
+        .as_ref()
+        .is_some_and(|(_, _, used_keyring)| *used_keyring)
+    {
         TokenManager::unset_default_store();
     }
 
@@ -646,12 +718,19 @@ pub fn apply_removals(
 mod tests {
     use super::*;
 
-    const RULES: Rules = Rules { fail_days: 30.0, min_failed_days: 4 };
+    const RULES: Rules = Rules {
+        fail_days: 30.0,
+        min_failed_days: 4,
+    };
 
     fn after(days: &[f64], results: &[Health]) -> UrlHealth {
         let mut health: Option<UrlHealth> = None;
         for (day, result) in days.iter().zip(results) {
-            health = Some(next_health(health.as_ref(), result, 1_000_000_000.0 + day * DAY));
+            health = Some(next_health(
+                health.as_ref(),
+                result,
+                1_000_000_000.0 + day * DAY,
+            ));
         }
         health.unwrap()
     }
@@ -660,7 +739,10 @@ mod tests {
     fn dead_only_after_thirty_days_of_failures() {
         let gone = || Health::Dead("HTTP 404".into());
         // Day 1 to day 31, failing on 5 days: dead.
-        let health = after(&[0.0, 7.0, 14.0, 21.0, 30.0], &[gone(), gone(), gone(), gone(), gone()]);
+        let health = after(
+            &[0.0, 7.0, 14.0, 21.0, 30.0],
+            &[gone(), gone(), gone(), gone(), gone()],
+        );
         assert_eq!(verdict(&health, RULES), Some("dead"));
         // Only 29 days so far: still watching.
         let health = after(&[0.0, 7.0, 14.0, 29.0], &[gone(), gone(), gone(), gone()]);
@@ -678,7 +760,11 @@ mod tests {
             &[0.0, 10.0, 20.0, 25.0, 40.0],
             &[gone(), gone(), Health::Ok, gone(), gone()],
         );
-        assert_eq!(verdict(&health, RULES), None, "the stretch restarted on day 25");
+        assert_eq!(
+            verdict(&health, RULES),
+            None,
+            "the stretch restarted on day 25"
+        );
         let health = after(
             &[0.0, 10.0, 20.0, 30.0],
             &[gone(), Health::Unsure("timed out".into()), gone(), gone()],
@@ -702,26 +788,64 @@ mod tests {
             .chain((0..2).map(|i| format!("https://b.com/{i}")))
             .collect();
         let out = batches(urls, 4, 2);
-        assert_eq!(out[0], vec!["https://a.com/0", "https://a.com/1", "https://b.com/0", "https://b.com/1"]);
+        assert_eq!(
+            out[0],
+            vec![
+                "https://a.com/0",
+                "https://a.com/1",
+                "https://b.com/0",
+                "https://b.com/1"
+            ]
+        );
         assert_eq!(out.iter().map(Vec::len).sum::<usize>(), 8);
-        assert!(out.iter().all(|batch| batch.iter().filter(|u| u.contains("a.com")).count() <= 2));
+        assert!(
+            out.iter()
+                .all(|batch| batch.iter().filter(|u| u.contains("a.com")).count() <= 2)
+        );
     }
 
     #[test]
     fn shared_url_reports_every_version_and_whole_packages() {
         let mut known = HashMap::new();
-        let dead = after(&[0.0, 10.0, 20.0, 31.0], &vec![Health::Dead("HTTP 404".into()); 4]);
+        let dead = after(
+            &[0.0, 10.0, 20.0, 31.0],
+            &vec![Health::Dead("HTTP 404".into()); 4],
+        );
         known.insert("https://x.com/latest.exe".to_string(), dead.clone());
         known.insert("https://x.com/old.exe".to_string(), dead);
         let ok = after(&[0.0], &[Health::Ok]);
         known.insert("https://y.com/ok.exe".to_string(), ok);
         let entries = vec![
-            ("Foo.App".to_string(), "1.0".to_string(), "https://x.com/latest.exe".to_string()),
-            ("Foo.App".to_string(), "2.0".to_string(), "https://x.com/latest.exe".to_string()),
-            ("Bar.App".to_string(), "1.0".to_string(), "https://x.com/latest.exe".to_string()),
-            ("Bar.App".to_string(), "2.0".to_string(), "https://y.com/ok.exe".to_string()),
-            ("Baz.App".to_string(), "1.0".to_string(), "https://x.com/old.exe".to_string()),
-            ("Baz.App".to_string(), "1.0".to_string(), "https://y.com/ok.exe".to_string()),
+            (
+                "Foo.App".to_string(),
+                "1.0".to_string(),
+                "https://x.com/latest.exe".to_string(),
+            ),
+            (
+                "Foo.App".to_string(),
+                "2.0".to_string(),
+                "https://x.com/latest.exe".to_string(),
+            ),
+            (
+                "Bar.App".to_string(),
+                "1.0".to_string(),
+                "https://x.com/latest.exe".to_string(),
+            ),
+            (
+                "Bar.App".to_string(),
+                "2.0".to_string(),
+                "https://y.com/ok.exe".to_string(),
+            ),
+            (
+                "Baz.App".to_string(),
+                "1.0".to_string(),
+                "https://x.com/old.exe".to_string(),
+            ),
+            (
+                "Baz.App".to_string(),
+                "1.0".to_string(),
+                "https://y.com/ok.exe".to_string(),
+            ),
         ];
         let rows = version_rows(&entries, &known, RULES);
         let names: Vec<String> = rows
@@ -729,7 +853,12 @@ mod tests {
             .map(|r| format!("{} {} {}", r.package_id, r.version, r.whole_package))
             .collect();
         // Baz 1.0 still has a working URL, so it stays.
-        assert_eq!(names, vec!["Bar.App 1.0 false", "Foo.App 1.0 true", "Foo.App 2.0 true"]);
-        assert!(remove_command(&rows[1]).starts_with("pkgscout remove Foo.App --version 1.0 --reason \"All installer URLs fail since"));
+        assert_eq!(
+            names,
+            vec!["Bar.App 1.0 false", "Foo.App 1.0 true", "Foo.App 2.0 true"]
+        );
+        assert!(remove_command(&rows[1]).starts_with(
+            "pkgscout remove Foo.App --version 1.0 --reason \"All installer URLs fail since"
+        ));
     }
 }

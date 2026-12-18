@@ -54,36 +54,68 @@ pub struct Rules<'a> {
 }
 
 fn parse_epoch(text: &str) -> Option<f64> {
-    chrono::DateTime::parse_from_rfc3339(text).ok().map(|time| time.timestamp() as f64)
+    chrono::DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|time| time.timestamp() as f64)
 }
 
 /// Merged PRs in one time window (at most 1,000: the search limit).
-fn fetch_window(target_repo: &str, from: &str, to: &str, token: &str) -> anyhow::Result<Vec<MergedPr>> {
+fn fetch_window(
+    target_repo: &str,
+    from: &str,
+    to: &str,
+    token: &str,
+) -> anyhow::Result<Vec<MergedPr>> {
     let query = "query($q:String!,$after:String){search(query:$q,type:ISSUE,first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{... on PullRequest{number title mergedAt author{login}}}}}";
     let search = format!("repo:{target_repo} is:pr is:merged merged:{from}..{to}");
     let mut out = Vec::new();
     let mut after = serde_json::Value::Null;
     loop {
-        let data = crate::prcheck::graphql(query, serde_json::json!({ "q": search, "after": after }), token)?;
-        let nodes = data.pointer("/search/nodes").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let data = crate::prcheck::graphql(
+            query,
+            serde_json::json!({ "q": search, "after": after }),
+            token,
+        )?;
+        let nodes = data
+            .pointer("/search/nodes")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
         for node in nodes {
             let (Some(number), Some(merged)) = (
                 node.get("number").and_then(|v| v.as_u64()),
-                node.get("mergedAt").and_then(|v| v.as_str()).and_then(parse_epoch),
+                node.get("mergedAt")
+                    .and_then(|v| v.as_str())
+                    .and_then(parse_epoch),
             ) else {
                 continue;
             };
             out.push(MergedPr {
                 number,
                 merged_epoch: merged,
-                author: node.pointer("/author/login").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                title: node.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                author: node
+                    .pointer("/author/login")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                title: node
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
             });
         }
-        if data.pointer("/search/pageInfo/hasNextPage").and_then(|v| v.as_bool()) != Some(true) {
+        if data
+            .pointer("/search/pageInfo/hasNextPage")
+            .and_then(|v| v.as_bool())
+            != Some(true)
+        {
             return Ok(out);
         }
-        after = data.pointer("/search/pageInfo/endCursor").cloned().unwrap_or(serde_json::Value::Null);
+        after = data
+            .pointer("/search/pageInfo/endCursor")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
     }
 }
 
@@ -93,7 +125,11 @@ fn fetch_window(target_repo: &str, from: &str, to: &str, token: &str) -> anyhow:
 pub fn refresh(state: &State, target_repo: &str, days: f64, token: &str) -> anyhow::Result<usize> {
     let now = crate::now_epoch();
     let oldest_wanted = now - days * DAY;
-    let mut start = state.newest_merged_epoch().map(|newest| newest - 3600.0).unwrap_or(oldest_wanted).max(oldest_wanted);
+    let mut start = state
+        .newest_merged_epoch()
+        .map(|newest| newest - 3600.0)
+        .unwrap_or(oldest_wanted)
+        .max(oldest_wanted);
     let mut added = 0;
     let started = std::time::Instant::now();
     while start < now {
@@ -107,7 +143,10 @@ pub fn refresh(state: &State, target_repo: &str, days: f64, token: &str) -> anyh
         added += state.save_merged_prs(&prs)?;
         start = end + 1.0;
         if added > 0 && added % 5000 < prs.len() {
-            eprintln!("coverage: {added} PRs fetched ({:.0}s)", started.elapsed().as_secs_f64());
+            eprintln!(
+                "coverage: {added} PRs fetched ({:.0}s)",
+                started.elapsed().as_secs_f64()
+            );
         }
     }
     state.prune_merged_prs(oldest_wanted)?;
@@ -118,9 +157,13 @@ pub fn refresh(state: &State, target_repo: &str, days: f64, token: &str) -> anyh
 /// package identifier (`New version: Foo.Bar version 1.2` -> `foo.bar`).
 pub fn package_of(title: &str, known: &HashSet<String>) -> Option<String> {
     let mut tokens: Vec<String> = title
-        .split(|c: char| c.is_whitespace() || matches!(c, ':' | ',' | '(' | ')' | '[' | ']' | '`' | '"' | '\''))
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, ':' | ',' | '(' | ')' | '[' | ']' | '`' | '"' | '\'')
+        })
         .map(|token| token.trim_end_matches('.').to_ascii_lowercase())
-        .filter(|token| token.contains('.') && token.starts_with(|c: char| c.is_ascii_alphanumeric()))
+        .filter(|token| {
+            token.contains('.') && token.starts_with(|c: char| c.is_ascii_alphanumeric())
+        })
         .collect();
     tokens.sort_by_key(|token| std::cmp::Reverse(token.len()));
     tokens.into_iter().find(|token| known.contains(token))
@@ -139,7 +182,11 @@ pub fn load(state: &State, rules: &Rules) -> HashMap<String, Coverage> {
 
 /// Coverage per package (lower-case id) from the PRs in the window.
 /// Packages that are not in the map are `None`.
-pub fn classify(prs: &[MergedPr], known: &HashSet<String>, rules: &Rules) -> HashMap<String, Coverage> {
+pub fn classify(
+    prs: &[MergedPr],
+    known: &HashSet<String>,
+    rules: &Rules,
+) -> HashMap<String, Coverage> {
     let me = rules.my_login.map(str::to_ascii_lowercase);
     let mut by_author: HashMap<String, (usize, HashSet<String>)> = HashMap::new();
     let mut by_package: HashMap<String, HashSet<String>> = HashMap::new();
@@ -148,7 +195,9 @@ pub fn classify(prs: &[MergedPr], known: &HashSet<String>, rules: &Rules) -> Has
         if author.is_empty() || Some(&author) == me.as_ref() {
             continue;
         }
-        let Some(package) = package_of(&pr.title, known) else { continue };
+        let Some(package) = package_of(&pr.title, known) else {
+            continue;
+        };
         let entry = by_author.entry(author.clone()).or_default();
         entry.0 += 1;
         entry.1.insert(package.clone());
@@ -180,32 +229,71 @@ mod tests {
     use super::*;
 
     fn pr(number: u64, author: &str, title: &str) -> MergedPr {
-        MergedPr { number, merged_epoch: 0.0, author: author.into(), title: title.into() }
+        MergedPr {
+            number,
+            merged_epoch: 0.0,
+            author: author.into(),
+            title: title.into(),
+        }
     }
 
     #[test]
     fn finds_the_package_in_titles() {
-        let known: HashSet<String> = ["foo.bar", "foo.bar.beta", "vendor.app"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(package_of("New version: Foo.Bar.Beta version 1.2.3", &known).as_deref(), Some("foo.bar.beta"));
-        assert_eq!(package_of("Update Foo.Bar to 2.0 (#123)", &known).as_deref(), Some("foo.bar"));
-        assert_eq!(package_of("New package: Other.Thing version 1.0", &known), None);
+        let known: HashSet<String> = ["foo.bar", "foo.bar.beta", "vendor.app"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            package_of("New version: Foo.Bar.Beta version 1.2.3", &known).as_deref(),
+            Some("foo.bar.beta")
+        );
+        assert_eq!(
+            package_of("Update Foo.Bar to 2.0 (#123)", &known).as_deref(),
+            Some("foo.bar")
+        );
+        assert_eq!(
+            package_of("New package: Other.Thing version 1.0", &known),
+            None
+        );
     }
 
     #[test]
     fn heavy_accounts_are_automated_and_mine_never_counts() {
-        let known: HashSet<String> = (0..40).map(|i| format!("pkg.n{i}")).chain(["solo.app".into(), "mine.app".into()]).collect();
-        let mut prs: Vec<MergedPr> = (0..120).map(|i| pr(i, "busyaccount", &format!("New version: Pkg.N{} version 1.{i}", i % 40))).collect();
+        let known: HashSet<String> = (0..40)
+            .map(|i| format!("pkg.n{i}"))
+            .chain(["solo.app".into(), "mine.app".into()])
+            .collect();
+        let mut prs: Vec<MergedPr> = (0..120)
+            .map(|i| {
+                pr(
+                    i,
+                    "busyaccount",
+                    &format!("New version: Pkg.N{} version 1.{i}", i % 40),
+                )
+            })
+            .collect();
         prs.push(pr(500, "publisher", "New version: Solo.App version 2.0"));
         prs.push(pr(501, "publisher", "New version: Pkg.N1 version 9.0"));
         prs.push(pr(502, "me", "New version: Mine.App version 1.1"));
         prs.push(pr(503, "release-bot", "New version: Solo.App version 2.1"));
-        let rules = Rules { automated_prs: 100, automated_packages: 30, my_login: Some("Me") };
+        let rules = Rules {
+            automated_prs: 100,
+            automated_packages: 30,
+            my_login: Some("Me"),
+        };
         let map = classify(&prs, &known, &rules);
         assert_eq!(map["pkg.n1"], Coverage::Automated);
         // A name with "bot" is automated however few PRs it has.
         assert_eq!(map["solo.app"], Coverage::Automated);
-        assert!(!map.contains_key("mine.app"), "my own PRs do not cover a package");
-        let rules = Rules { automated_prs: 1000, automated_packages: 30, my_login: None };
+        assert!(
+            !map.contains_key("mine.app"),
+            "my own PRs do not cover a package"
+        );
+        let rules = Rules {
+            automated_prs: 1000,
+            automated_packages: 30,
+            my_login: None,
+        };
         let map = classify(&prs[..121], &known, &rules);
         assert_eq!(map["pkg.n1"], Coverage::People);
         assert_eq!(map["solo.app"], Coverage::People);

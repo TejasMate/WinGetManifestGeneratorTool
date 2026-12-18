@@ -97,7 +97,10 @@ impl<'a> Parser<'a> {
                 Some(b'\'') | Some(b'"') => self.string()?,
                 _ => {
                     let start = self.at;
-                    while self.peek().is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'$') {
+                    while self
+                        .peek()
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'$')
+                    {
                         self.at += 1;
                     }
                     if start == self.at {
@@ -203,7 +206,10 @@ impl<'a> Parser<'a> {
     fn number(&mut self) -> Result<Value, String> {
         let start = self.at;
         self.at += 1;
-        while self.peek().is_some_and(|c| c.is_ascii_digit() || c == b'.' || c == b'_') {
+        while self
+            .peek()
+            .is_some_and(|c| c.is_ascii_digit() || c == b'.' || c == b'_')
+        {
             self.at += 1;
         }
         let text = String::from_utf8_lossy(&self.text[start..self.at]).replace('_', "");
@@ -221,10 +227,16 @@ impl<'a> Parser<'a> {
     }
 
     fn word(&mut self) -> Result<Value, String> {
-        for (word, value) in [("true", Value::Bool(true)), ("false", Value::Bool(false)), ("null", Value::Null)] {
+        for (word, value) in [
+            ("true", Value::Bool(true)),
+            ("false", Value::Bool(false)),
+            ("null", Value::Null),
+        ] {
             let end = self.at + word.len();
             if self.text[self.at..].starts_with(word.as_bytes())
-                && !self.text.get(end).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'.' || *c == b'(')
+                && !self.text.get(end).is_some_and(|c| {
+                    c.is_ascii_alphanumeric() || *c == b'_' || *c == b'.' || *c == b'('
+                })
             {
                 self.at = end;
                 return Ok(value);
@@ -272,7 +284,9 @@ impl<'a> Parser<'a> {
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|window| window == needle)
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 /// A JavaScript regex source and flags as a Rust pattern string.
@@ -288,7 +302,10 @@ pub fn regex_string(source: &str, flags: &str) -> String {
 /// The object literal passed to `defineShard(...)`.
 pub fn parse_ts(text: &str) -> Result<Value, String> {
     let at = text.find("defineShard(").ok_or("no defineShard(")? + "defineShard(".len();
-    let mut parser = Parser { text: text.as_bytes(), at };
+    let mut parser = Parser {
+        text: text.as_bytes(),
+        at,
+    };
     parser.skip_space();
     if parser.peek() != Some(b'{') {
         return Err("defineShard takes a function (custom code)".into());
@@ -380,11 +397,17 @@ pub fn to_rule(id: &str, shard: &Value, label: Option<&str>) -> Result<Rule, Str
     rule.method = text(options.get("method"));
     rule.body = options.get("body").map(|body| body.to_string());
     rule.platforms = text_list(options.get("platforms"))?;
-    rule.max_redirects = options.get("maxRedirects").and_then(Value::as_u64).map(|n| n as usize);
+    rule.max_redirects = options
+        .get("maxRedirects")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
     rule.app_id = text(options.get("appId"));
     rule.ms_id = options.get("id").and_then(Value::as_u64);
     rule.installers = text_list(shard.get("urls")).map_err(|why| format!("urls: {why}"))?;
-    let lists_urls = matches!(kind, "redirect" | "electron" | "tauri" | "appinstaller" | "todesktop" | "msdownload");
+    let lists_urls = matches!(
+        kind,
+        "redirect" | "electron" | "tauri" | "appinstaller" | "todesktop" | "msdownload"
+    );
     if rule.installers.is_empty() && !lists_urls {
         return Err("no installer URL templates".into());
     }
@@ -408,12 +431,22 @@ pub fn import_dir(dir: &Path, label: Option<&str>) -> (Vec<Rule>, Vec<(String, S
         .into_iter()
         .flatten()
         .map(|entry| entry.path().to_path_buf())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "ts" || ext == "json"))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext == "ts" || ext == "json")
+        })
         .collect();
     files.sort();
     for path in files {
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let id = name.trim_end_matches(".ts").trim_end_matches(".json").trim_end_matches(".Font").to_string();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let id = name
+            .trim_end_matches(".ts")
+            .trim_end_matches(".json")
+            .trim_end_matches(".Font")
+            .to_string();
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         let parsed = if name.ends_with(".json") {
             serde_json::from_str::<Value>(&text).map_err(|error| error.to_string())
@@ -439,10 +472,17 @@ pub fn to_toml(rules: &[Rule], header: &str) -> String {
     }
     for rule in rules {
         out.push_str("\n[[rule]]\n");
-        out.push_str(&format!("id = {}\nkind = {}\n", quote(&rule.id), quote(&rule.kind)));
+        out.push_str(&format!(
+            "id = {}\nkind = {}\n",
+            quote(&rule.id),
+            quote(&rule.kind)
+        ));
         let urls = rule.url.list();
         if !urls.is_empty() {
-            out.push_str(&format!("url = [{}]\n", urls.iter().map(|u| quote(u)).collect::<Vec<_>>().join(", ")));
+            out.push_str(&format!(
+                "url = [{}]\n",
+                urls.iter().map(|u| quote(u)).collect::<Vec<_>>().join(", ")
+            ));
         }
         for (key, value) in [
             ("path", &rule.path),
@@ -467,7 +507,11 @@ pub fn to_toml(rules: &[Rule], header: &str) -> String {
         if !rule.platforms.is_empty() {
             out.push_str(&format!(
                 "platforms = [{}]\n",
-                rule.platforms.iter().map(|p| quote(p)).collect::<Vec<_>>().join(", ")
+                rule.platforms
+                    .iter()
+                    .map(|p| quote(p))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ));
         }
         if !rule.installers.is_empty() {
@@ -507,9 +551,15 @@ export default defineShard({
         let shard = parse_ts(source).unwrap();
         let rule = to_rule("Amazon.AWSVPNClient", &shard, None).unwrap();
         assert_eq!(rule.kind, "page");
-        assert_eq!(rule.regex.as_deref(), Some(r"(?i)https://[a-z0-9-]+\.cloudfront\.net/WPF/(\d+(?:\.\d+)+)/App\.msi"));
+        assert_eq!(
+            rule.regex.as_deref(),
+            Some(r"(?i)https://[a-z0-9-]+\.cloudfront\.net/WPF/(\d+(?:\.\d+)+)/App\.msi")
+        );
         assert_eq!(rule.installers.len(), 2);
-        assert_eq!(rule.installers[1], "https://d3.cloudfront.net/ARM/{version}/App.msi");
+        assert_eq!(
+            rule.installers[1],
+            "https://d3.cloudfront.net/ARM/{version}/App.msi"
+        );
     }
 
     #[test]
@@ -520,8 +570,15 @@ export default defineShard({
         .unwrap();
         let rule = to_rule("Wtf.Fast", &shard, None).unwrap();
         assert_eq!(rule.version.as_deref(), Some("{version}.0"));
-        let github: Value = serde_json::from_str(r#"{"strategy":"github-release","github":{"owner":"a","repo":"b"}}"#).unwrap();
-        assert!(to_rule("A.B", &github, None).unwrap_err().contains("finds these itself"));
+        let github: Value = serde_json::from_str(
+            r#"{"strategy":"github-release","github":{"owner":"a","repo":"b"}}"#,
+        )
+        .unwrap();
+        assert!(
+            to_rule("A.B", &github, None)
+                .unwrap_err()
+                .contains("finds these itself")
+        );
         let product: Value = serde_json::from_str(
             r#"{"strategy":"json","json":{"url":"u","path":"v"},"version":{"source":"product"},"urls":["x"]}"#,
         )

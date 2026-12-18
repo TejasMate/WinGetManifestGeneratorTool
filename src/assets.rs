@@ -71,7 +71,11 @@ impl MatchResult {
 }
 
 fn clean_value(raw: &str) -> String {
-    raw.trim().trim_matches('"').trim_matches('\'').trim().to_string()
+    raw.trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim()
+        .to_string()
 }
 
 fn indent_of(line: &str) -> usize {
@@ -165,11 +169,12 @@ fn file_name(url: &str) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let path = path.trim_end_matches('/');
     // SourceForge links end in `/<file>/download`.
-    let path = if path.to_ascii_lowercase().ends_with("/download") && path.contains("sourceforge.net") {
-        &path[..path.len() - "/download".len()]
-    } else {
-        path
-    };
+    let path =
+        if path.to_ascii_lowercase().ends_with("/download") && path.contains("sourceforge.net") {
+            &path[..path.len() - "/download".len()]
+        } else {
+            path
+        };
     let name = path.rsplit('/').next().unwrap_or(path);
     name.replace("%20", " ")
         .replace("%2B", "+")
@@ -473,7 +478,12 @@ mod tests {
             portable: false,
             installer_type: None,
         }];
-        let found = match_by_url(&current, &["https://w.com/setup.5.3.exe".into()], "5.2.1.0", "5.3.0.0");
+        let found = match_by_url(
+            &current,
+            &["https://w.com/setup.5.3.exe".into()],
+            "5.2.1.0",
+            "5.3.0.0",
+        );
         assert_eq!(found.urls, vec!["https://w.com/setup.5.3.exe".to_string()]);
     }
 
@@ -537,7 +547,10 @@ ManifestType: installer
         let current = vec![
             installer(&format!("{base}/v1.0.0/App-1.0.0-x64.msi"), Some("x64")),
             installer(&format!("{base}/v1.0.0/App-1.0.0-arm64.msi"), Some("arm64")),
-            installer(&format!("{base}/v1.0.0/AppSetup-1.0.0-x64.exe"), Some("x64")),
+            installer(
+                &format!("{base}/v1.0.0/AppSetup-1.0.0-x64.exe"),
+                Some("x64"),
+            ),
         ];
         let assets = strings(&[
             &format!("{base}/v1.1.0/App-1.1.0-x64.msi"),
@@ -568,18 +581,27 @@ ManifestType: installer
         let assets = strings(&["https://e.com/1.1/tool-1.1-x64.exe"]);
         let result = match_assets(&current, &assets, "1.0", "1.1");
         assert!(!result.complete());
-        assert_eq!(result.unmatched, strings(&["https://e.com/1.0/tool-1.0-x86.exe"]));
+        assert_eq!(
+            result.unmatched,
+            strings(&["https://e.com/1.0/tool-1.0-x86.exe"])
+        );
     }
 
     #[test]
     fn zip_only_matches_zip() {
-        let current = vec![installer("https://e.com/v2/tool-2.0-win64.zip", Some("x64"))];
+        let current = vec![installer(
+            "https://e.com/v2/tool-2.0-win64.zip",
+            Some("x64"),
+        )];
         let assets = strings(&[
             "https://e.com/v2.1/tool-2.1-win64.exe",
             "https://e.com/v2.1/tool-2.1-win64.zip",
         ]);
         let result = match_assets(&current, &assets, "2.0", "2.1");
-        assert_eq!(result.urls, strings(&["https://e.com/v2.1/tool-2.1-win64.zip"]));
+        assert_eq!(
+            result.urls,
+            strings(&["https://e.com/v2.1/tool-2.1-win64.zip"])
+        );
     }
 
     #[test]
@@ -614,7 +636,10 @@ ManifestType: installer
         let result = match_assets(&current, &assets, "1", "2");
         assert_eq!(
             result.urls,
-            strings(&["https://e.com/v2/Xray-windows-32.zip", "https://e.com/v2/Xray-windows-64.zip"])
+            strings(&[
+                "https://e.com/v2/Xray-windows-32.zip",
+                "https://e.com/v2/Xray-windows-64.zip"
+            ])
         );
     }
 
@@ -651,13 +676,18 @@ ManifestType: installer
         let result = match_assets(&current, &assets, "1.0.3.0", "1.0.5.0");
         assert_eq!(
             result.urls,
-            strings(&["https://sourceforge.net/projects/artha/files/artha/1.0.5/artha_1.0.5.0.exe/download"])
+            strings(&[
+                "https://sourceforge.net/projects/artha/files/artha/1.0.5/artha_1.0.5.0.exe/download"
+            ])
         );
     }
 
     #[test]
     fn exact_mode_does_not_pair_other_products() {
-        let current = vec![installer("https://sf.net/gnuwin32/grep-2.5.4-setup.exe", None)];
+        let current = vec![installer(
+            "https://sf.net/gnuwin32/grep-2.5.4-setup.exe",
+            None,
+        )];
         let assets = strings(&["https://sf.net/gnuwin32/make-4.2.1-setup.exe"]);
         // Loose mode would pair them on extension alone; exact mode refuses.
         assert!(match_assets(&current, &assets, "2.5.4", "4.2.1").complete());
@@ -708,21 +738,26 @@ mod history {
             let new = parse_current(&std::fs::read_to_string(&new_path).unwrap_or_default());
             let github = |list: &[CurrentInstaller]| {
                 !list.is_empty()
-                    && list
-                        .iter()
-                        .all(|item| item.url.contains("github.com/") && item.url.contains("/releases/download/"))
+                    && list.iter().all(|item| {
+                        item.url.contains("github.com/") && item.url.contains("/releases/download/")
+                    })
             };
             if !github(&old) || !github(&new) {
                 continue;
             }
             let mut expected: Vec<String> = Vec::new();
             for item in &new {
-                if !expected.iter().any(|url| url.eq_ignore_ascii_case(&item.url)) {
+                if !expected
+                    .iter()
+                    .any(|url| url.eq_ignore_ascii_case(&item.url))
+                {
                     expected.push(item.url.clone());
                 }
             }
-            let distinct_old: HashSet<String> =
-                old.iter().map(|item| item.url.to_ascii_lowercase()).collect();
+            let distinct_old: HashSet<String> = old
+                .iter()
+                .map(|item| item.url.to_ascii_lowercase())
+                .collect();
             if distinct_old.len() != expected.len() {
                 continue; // installer set changed between versions
             }
@@ -737,7 +772,11 @@ mod history {
             if !result.complete() {
                 incomplete += 1;
                 if samples.len() < 12 {
-                    samples.push(format!("INCOMPLETE {id}: {:?} vs {:?}", old.iter().map(|i| &i.url).collect::<Vec<_>>(), expected));
+                    samples.push(format!(
+                        "INCOMPLETE {id}: {:?} vs {:?}",
+                        old.iter().map(|i| &i.url).collect::<Vec<_>>(),
+                        expected
+                    ));
                 }
                 continue;
             }
@@ -748,11 +787,16 @@ mod history {
             } else {
                 wrong += 1;
                 if samples.len() < 24 {
-                    samples.push(format!("WRONG {id}: got {:?} want {:?}", result.urls, expected));
+                    samples.push(format!(
+                        "WRONG {id}: got {:?} want {:?}",
+                        result.urls, expected
+                    ));
                 }
             }
         }
-        println!("replay: {total} packages, {exact} exact, {incomplete} skipped (no unique match), {wrong} WRONG");
+        println!(
+            "replay: {total} packages, {exact} exact, {incomplete} skipped (no unique match), {wrong} WRONG"
+        );
         for sample in samples {
             println!("  {sample}");
         }

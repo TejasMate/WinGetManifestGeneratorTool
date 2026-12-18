@@ -31,20 +31,31 @@ pub struct Submit {
         short = 'y',
         long = "yes",
         visible_alias = "submit",
-        help = "Skip the confirmation prompt to submit the package",
+        help = "Skip the confirmation prompt to submit the package"
     )]
     skip_prompt: bool,
 
-    #[arg(short = 'a', long = "all", help = "Submit all packages present in the folder")]
+    #[arg(
+        short = 'a',
+        long = "all",
+        help = "Submit all packages present in the folder"
+    )]
     submit_all: bool,
 
-    #[arg(long, help = "List of issues that submitting this version would resolve")]
+    #[arg(
+        long,
+        help = "List of issues that submitting this version would resolve"
+    )]
     resolves: Vec<NonZeroU32>,
 
     #[arg(long, env = "OPEN_PR", help = "Open pull request link automatically")]
     open_pr: bool,
 
-    #[arg(long, hide = true, help = "Use the per-minute rate limit, potentially hitting the hourly rate limit in 7.5 minutes")]
+    #[arg(
+        long,
+        hide = true,
+        help = "Use the per-minute rate limit, potentially hitting the hourly rate limit in 7.5 minutes"
+    )]
     fast: bool,
 
     #[arg(long, env = "DRY_RUN", help = "Run without submitting")]
@@ -53,7 +64,13 @@ pub struct Submit {
     #[arg(long, conflicts_with_all = ["skip_prompt", "dry_run"], help = "Open manifests in $VISUAL/$EDITOR before submitting")]
     edit: bool,
 
-    #[arg(short, long, env = "GITHUB_TOKEN", hide_env_values = true, help = "GitHub personal access token with the `public_repo` scope")]
+    #[arg(
+        short,
+        long,
+        env = "GITHUB_TOKEN",
+        hide_env_values = true,
+        help = "GitHub personal access token with the `public_repo` scope"
+    )]
     token: Option<SecretString>,
 }
 

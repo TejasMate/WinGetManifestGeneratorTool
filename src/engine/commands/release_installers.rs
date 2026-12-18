@@ -31,12 +31,27 @@ fn parse_release_asset(url: &Url) -> Result<ReleaseAsset<'_>> {
         segments.next(),
     );
     let rest = segments.collect::<Vec<_>>();
-    match (url.host_str(), owner, repo, releases, download, rest.as_slice()) {
-        (Some("github.com"), Some(owner), Some(repo), Some("releases"), Some("download"), [tag @ .., file_name])
-            if !tag.is_empty() =>
-        {
-            Ok(ReleaseAsset { owner, repo, tag: tag.join("/"), file_name })
-        }
+    match (
+        url.host_str(),
+        owner,
+        repo,
+        releases,
+        download,
+        rest.as_slice(),
+    ) {
+        (
+            Some("github.com"),
+            Some(owner),
+            Some(repo),
+            Some("releases"),
+            Some("download"),
+            [tag @ .., file_name],
+        ) if !tag.is_empty() => Ok(ReleaseAsset {
+            owner,
+            repo,
+            tag: tag.join("/"),
+            file_name,
+        }),
         _ => bail!("{url} is not a GitHub release asset URL"),
     }
 }
@@ -56,7 +71,10 @@ fn pair_with_previous<'a>(
     }
     for installer in &previous.installers {
         let installer_type = installer.r#type.or(previous.r#type);
-        if !matches!(installer_type, Some(InstallerType::Portable | InstallerType::Zip)) {
+        if !matches!(
+            installer_type,
+            Some(InstallerType::Portable | InstallerType::Zip)
+        ) {
             bail!(
                 "the previous installer {} is {installer_type:?}, not portable or zip, so it has to be downloaded",
                 installer.url
@@ -85,16 +103,26 @@ fn pair_with_previous<'a>(
     let mut taken = vec![false; previous.installers.len()];
     let mut paired = Vec::with_capacity(urls.len());
     for url in urls {
-        let position = previous.installers.iter().enumerate().position(|(index, installer)| {
-            !taken[index]
-                && installer.url.as_str().contains(previous_version)
-                && installer.url.as_str().replace(previous_version, new_version) == url.as_str()
-                && url
-                    .override_architecture()
-                    .is_none_or(|architecture| architecture == installer.architecture)
-        });
+        let position = previous
+            .installers
+            .iter()
+            .enumerate()
+            .position(|(index, installer)| {
+                !taken[index]
+                    && installer.url.as_str().contains(previous_version)
+                    && installer
+                        .url
+                        .as_str()
+                        .replace(previous_version, new_version)
+                        == url.as_str()
+                    && url
+                        .override_architecture()
+                        .is_none_or(|architecture| architecture == installer.architecture)
+            });
         let Some(position) = position else {
-            bail!("{url} does not match any previous installer URL with the version changed, so it has to be downloaded");
+            bail!(
+                "{url} does not match any previous installer URL with the version changed, so it has to be downloaded"
+            );
         };
         taken[position] = true;
         paired.push(&previous.installers[position]);
@@ -118,7 +146,15 @@ pub async fn installers_from_releases(
         let digest = github
             .get_release_asset_digest(asset.owner, asset.repo, &asset.tag, asset.file_name)
             .await?
-            .ok_or_else(|| eyre!("release {} of {}/{} has no file named {}", asset.tag, asset.owner, asset.repo, asset.file_name))?;
+            .ok_or_else(|| {
+                eyre!(
+                    "release {} of {}/{} has no file named {}",
+                    asset.tag,
+                    asset.owner,
+                    asset.repo,
+                    asset.file_name
+                )
+            })?;
         let Some(sha_256) = digest.sha_256 else {
             bail!(
                 "GitHub has no checksum for {} (it only records them for files uploaded since mid-2025), so it has to be downloaded",
@@ -168,8 +204,10 @@ mod tests {
         value.parse().unwrap()
     }
 
-    const X64: &str = "https://github.com/microsoft/PowerToys/releases/download/v0.81.0/PowerToys-x64.zip";
-    const ARM64: &str = "https://github.com/microsoft/PowerToys/releases/download/v0.81.0/PowerToys-arm64.zip";
+    const X64: &str =
+        "https://github.com/microsoft/PowerToys/releases/download/v0.81.0/PowerToys-x64.zip";
+    const ARM64: &str =
+        "https://github.com/microsoft/PowerToys/releases/download/v0.81.0/PowerToys-arm64.zip";
 
     #[test]
     fn pairs_each_url_in_any_order() {
@@ -182,31 +220,59 @@ mod tests {
 
     #[test]
     fn accepts_portable_installers() {
-        assert!(pair_with_previous(&manifest("portable"), &[url(X64), url(ARM64)], "0.80.0", "0.81.0").is_ok());
+        assert!(
+            pair_with_previous(
+                &manifest("portable"),
+                &[url(X64), url(ARM64)],
+                "0.80.0",
+                "0.81.0"
+            )
+            .is_ok()
+        );
     }
 
     #[test]
     fn rejects_installers_that_need_the_file() {
-        let error = pair_with_previous(&manifest("inno"), &[url(X64), url(ARM64)], "0.80.0", "0.81.0")
-            .unwrap_err();
-        assert!(error.to_string().contains("has to be downloaded"), "{error}");
+        let error = pair_with_previous(
+            &manifest("inno"),
+            &[url(X64), url(ARM64)],
+            "0.80.0",
+            "0.81.0",
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("has to be downloaded"),
+            "{error}"
+        );
     }
 
     #[test]
     fn rejects_a_different_number_of_urls() {
-        let error = pair_with_previous(&manifest("zip"), &[url(X64)], "0.80.0", "0.81.0").unwrap_err();
+        let error =
+            pair_with_previous(&manifest("zip"), &[url(X64)], "0.80.0", "0.81.0").unwrap_err();
         assert!(error.to_string().contains("1 URLs were given"), "{error}");
     }
 
     #[test]
     fn rejects_a_url_that_is_not_the_previous_one_with_the_new_version() {
         let other = "https://github.com/microsoft/PowerToys/releases/download/v0.81.0/PowerToys-renamed.zip";
-        assert!(pair_with_previous(&manifest("zip"), &[url(X64), url(other)], "0.80.0", "0.81.0").is_err());
+        assert!(
+            pair_with_previous(
+                &manifest("zip"),
+                &[url(X64), url(other)],
+                "0.80.0",
+                "0.81.0"
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn rejects_the_same_url_twice() {
-        assert!(pair_with_previous(&manifest("zip"), &[url(X64), url(X64)], "0.80.0", "0.81.0").is_err());
+        assert!(
+            pair_with_previous(&manifest("zip"), &[url(X64), url(X64)], "0.80.0", "0.81.0")
+                .is_err()
+        );
     }
 
     #[test]
@@ -214,12 +280,25 @@ mod tests {
         let url = url(X64);
         let asset = parse_release_asset(&url).unwrap();
         assert_eq!((asset.owner, asset.repo), ("microsoft", "PowerToys"));
-        assert_eq!((asset.tag.as_str(), asset.file_name), ("v0.81.0", "PowerToys-x64.zip"));
+        assert_eq!(
+            (asset.tag.as_str(), asset.file_name),
+            ("v0.81.0", "PowerToys-x64.zip")
+        );
     }
 
     #[test]
     fn rejects_urls_outside_github_releases() {
-        assert!(parse_release_asset(&url("https://dl.google.com/chrome/install/latest/chrome_installer.exe")).is_err());
-        assert!(parse_release_asset(&url("https://github.com/microsoft/terminal/archive/refs/heads/main.zip")).is_err());
+        assert!(
+            parse_release_asset(&url(
+                "https://dl.google.com/chrome/install/latest/chrome_installer.exe"
+            ))
+            .is_err()
+        );
+        assert!(
+            parse_release_asset(&url(
+                "https://github.com/microsoft/terminal/archive/refs/heads/main.zip"
+            ))
+            .is_err()
+        );
     }
 }

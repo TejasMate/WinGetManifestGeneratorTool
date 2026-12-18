@@ -88,7 +88,11 @@ pub fn is_removal_pr(title: &str, package_id: &str, version: &str) -> bool {
 pub fn parse_search_body(body: &str) -> anyhow::Result<Vec<serde_json::Value>> {
     let value: serde_json::Value = serde_json::from_str(body)
         .map_err(|error| anyhow::anyhow!("search answer is not JSON ({error})"))?;
-    if value.get("incomplete_results").and_then(|flag| flag.as_bool()) == Some(true) {
+    if value
+        .get("incomplete_results")
+        .and_then(|flag| flag.as_bool())
+        == Some(true)
+    {
         anyhow::bail!("search answer is incomplete (GitHub timed out)");
     }
     value
@@ -223,20 +227,21 @@ pub fn check_rows_cached(
         } else {
             None
         };
-        let fetched: anyhow::Result<(Vec<PrHit>, Option<f64>)> = if let Some((hits, age)) = cached_hits {
-            eprintln!("pr-check: {package_id}: from database cache");
-            Ok((hits, age))
-        } else {
-            match fetch_with_retry(repo, &package_id, token) {
-                Ok((hits, body)) => {
-                    if let Some(s) = state {
-                        s.save_pr_body(repo, package_lower, &body);
+        let fetched: anyhow::Result<(Vec<PrHit>, Option<f64>)> =
+            if let Some((hits, age)) = cached_hits {
+                eprintln!("pr-check: {package_id}: from database cache");
+                Ok((hits, age))
+            } else {
+                match fetch_with_retry(repo, &package_id, token) {
+                    Ok((hits, body)) => {
+                        if let Some(s) = state {
+                            s.save_pr_body(repo, package_lower, &body);
+                        }
+                        Ok((hits, None))
                     }
-                    Ok((hits, None))
+                    Err(error) => Err(error),
                 }
-                Err(error) => Err(error),
-            }
-        };
+            };
         match fetched {
             Ok((all_hits, cache_age_hours)) => {
                 for row in group {
@@ -320,7 +325,11 @@ fn search_page(url: &str, token: Option<&str>) -> anyhow::Result<String> {
         let outcome = request.call();
         // The search API allows 30 requests a minute with a token and 10
         // without: keep under that so a long list does not run into 403s.
-        std::thread::sleep(Duration::from_millis(if token.is_some() { 2100 } else { 6500 }));
+        std::thread::sleep(Duration::from_millis(if token.is_some() {
+            2100
+        } else {
+            6500
+        }));
         match outcome {
             Ok(response) => return Ok(response.into_string()?),
             Err(crate::http::Error::Status(code, response)) if code == 403 || code == 429 => {
@@ -403,7 +412,11 @@ pub fn is_update_pr(title: &str, package_id: &str, version: &str) -> bool {
 /// newest first (at most 100: plenty for the latest versions). An error is
 /// returned when the search fails, so callers can skip the package instead
 /// of treating a failure as "no PR".
-pub fn package_prs(target_repo: &str, package_id: &str, token: Option<&str>) -> anyhow::Result<Vec<PrHit>> {
+pub fn package_prs(
+    target_repo: &str,
+    package_id: &str,
+    token: Option<&str>,
+) -> anyhow::Result<Vec<PrHit>> {
     let query = format!(r#"repo:{target_repo} is:pr "{package_id}" in:title"#);
     let url = format!(
         "https://api.github.com/search/issues?q={}&sort=created&order=desc&per_page=100",
@@ -446,7 +459,11 @@ pub fn package_prs(target_repo: &str, package_id: &str, token: Option<&str>) -> 
 }
 
 /// POST one GraphQL query; returns the `data` object. Needs a token.
-pub fn graphql(query: &str, variables: serde_json::Value, token: &str) -> anyhow::Result<serde_json::Value> {
+pub fn graphql(
+    query: &str,
+    variables: serde_json::Value,
+    token: &str,
+) -> anyhow::Result<serde_json::Value> {
     let mut last_error = None;
     for attempt in 0..3u32 {
         let result = crate::http::post("https://api.github.com/graphql")
@@ -466,7 +483,9 @@ pub fn graphql(query: &str, variables: serde_json::Value, token: &str) -> anyhow
                 }
                 return Ok(value.get("data").cloned().unwrap_or_default());
             }
-            Err(crate::http::Error::Status(code, response)) if code == 403 || code == 429 || code >= 500 => {
+            Err(crate::http::Error::Status(code, response))
+                if code == 403 || code == 429 || code >= 500 =>
+            {
                 let wait = crate::planner::rate_limit_wait(&response).min(120);
                 eprintln!("  GraphQL {code}, waiting {wait}s");
                 std::thread::sleep(Duration::from_secs(wait));
@@ -501,27 +520,51 @@ pub fn open_prs(target_repo: &str, token: &str) -> anyhow::Result<Vec<PrHit>> {
         let page = data
             .pointer("/repository/pullRequests")
             .ok_or_else(|| anyhow::anyhow!("no pullRequests in answer"))?;
-        for node in page.get("nodes").and_then(|n| n.as_array()).into_iter().flatten() {
+        for node in page
+            .get("nodes")
+            .and_then(|n| n.as_array())
+            .into_iter()
+            .flatten()
+        {
             hits.push(PrHit {
                 number: node.get("number").and_then(|v| v.as_u64()).unwrap_or(0),
-                title: node.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                title: node
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
                 state: "open".to_string(),
-                author: node.pointer("/author/login").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                url: node.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                author: node
+                    .pointer("/author/login")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                url: node
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
             });
         }
-        let more = page.pointer("/pageInfo/hasNextPage").and_then(|v| v.as_bool()).unwrap_or(false);
+        let more = page
+            .pointer("/pageInfo/hasNextPage")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         if !more {
             break;
         }
-        after = page.pointer("/pageInfo/endCursor").cloned().unwrap_or_default();
+        after = page
+            .pointer("/pageInfo/endCursor")
+            .cloned()
+            .unwrap_or_default();
     }
     Ok(hits)
 }
 
 /// An open PR (from [`open_prs`]) that already adds this version.
 pub fn open_duplicate<'a>(open: &'a [PrHit], package_id: &str, version: &str) -> Option<&'a PrHit> {
-    open.iter().find(|hit| is_update_pr(&hit.title, package_id, version))
+    open.iter()
+        .find(|hit| is_update_pr(&hit.title, package_id, version))
 }
 
 /// Open or merged PRs that already add this version.
@@ -557,29 +600,50 @@ pub fn title_version(title: &str, package_id: &str) -> Option<String> {
     title[at..]
         .split(|c: char| c.is_whitespace() || c == '(' || c == ')' || c == ',')
         .map(|word| word.trim_matches(|c: char| c == '"' || c == '\'' || c == '`'))
-        .map(|word| word.strip_prefix(['v', 'V']).filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(word))
+        .map(|word| {
+            word.strip_prefix(['v', 'V'])
+                .filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+                .unwrap_or(word)
+        })
         .find(|word| word.starts_with(|c: char| c.is_ascii_digit()))
         .map(|word| word.trim_end_matches('.').to_string())
 }
 
 /// Your open update PRs for this package with an older version than
 /// `new_version`: the ones a new submission makes useless.
-pub fn superseded<'a>(hits: &'a [PrHit], package_id: &str, new_version: &str, my_login: &str, new_pr: Option<u64>) -> Vec<&'a PrHit> {
+pub fn superseded<'a>(
+    hits: &'a [PrHit],
+    package_id: &str,
+    new_version: &str,
+    my_login: &str,
+    new_pr: Option<u64>,
+) -> Vec<&'a PrHit> {
     hits.iter()
         .filter(|hit| hit.state == "open" && hit.author.eq_ignore_ascii_case(my_login))
         .filter(|hit| Some(hit.number) != new_pr)
         .filter(|hit| is_update_pr_any_version(&hit.title, package_id))
         .filter(|hit| {
             title_version(&hit.title, package_id)
-                .map(|old| crate::version::compare_versions(&old, new_version) == std::cmp::Ordering::Less)
+                .map(|old| {
+                    crate::version::compare_versions(&old, new_version) == std::cmp::Ordering::Less
+                })
                 .unwrap_or(false)
         })
         .collect()
 }
 
 /// Send one write request to the GitHub REST API.
-fn github_write(method: &str, url: &str, body: serde_json::Value, token: &str) -> anyhow::Result<()> {
-    let request = if method == "PATCH" { crate::http::patch(url) } else { crate::http::post(url) };
+fn github_write(
+    method: &str,
+    url: &str,
+    body: serde_json::Value,
+    token: &str,
+) -> anyhow::Result<()> {
+    let request = if method == "PATCH" {
+        crate::http::patch(url)
+    } else {
+        crate::http::post(url)
+    };
     request
         .set("User-Agent", USER_AGENT)
         .set("Accept", "application/vnd.github+json")
@@ -600,7 +664,10 @@ pub fn close_superseded(
     my_login: &str,
     token: &str,
 ) -> anyhow::Result<Vec<String>> {
-    let new_pr = new_pr_url.rsplit('/').next().and_then(|n| n.parse::<u64>().ok());
+    let new_pr = new_pr_url
+        .rsplit('/')
+        .next()
+        .and_then(|n| n.parse::<u64>().ok());
     let hits = package_prs(target_repo, package_id, Some(token))?;
     let mut closed = Vec::new();
     for hit in superseded(&hits, package_id, new_version, my_login, new_pr) {
@@ -633,7 +700,11 @@ pub enum History {
     /// (the publisher's bot or a regular maintainer).
     Maintained { author: String, count: usize },
     /// Several of your own recent PRs for the package were closed unmerged.
-    YoursRejected { closed: usize, of: usize, latest: String },
+    YoursRejected {
+        closed: usize,
+        of: usize,
+        latest: String,
+    },
 }
 
 /// Settings for [`judge_history`].
@@ -648,7 +719,12 @@ pub struct HistoryRules<'a> {
     pub release_age_hours: Option<f64>,
 }
 
-pub fn judge_history(hits: &[PrHit], package_id: &str, version: &str, rules: &HistoryRules) -> History {
+pub fn judge_history(
+    hits: &[PrHit],
+    package_id: &str,
+    version: &str,
+    rules: &HistoryRules,
+) -> History {
     if let Some(hit) = hits
         .iter()
         .find(|hit| is_update_pr(&hit.title, package_id, version) && hit.status() != "closed")
@@ -668,7 +744,10 @@ pub fn judge_history(hits: &[PrHit], package_id: &str, version: &str, rules: &Hi
 
     // Your own recent PRs: closed without merge again and again.
     let my_recent: Vec<&&PrHit> = updates.iter().filter(|hit| mine(hit)).take(3).collect();
-    let my_closed = my_recent.iter().filter(|hit| hit.status() == "closed").count();
+    let my_closed = my_recent
+        .iter()
+        .filter(|hit| hit.status() == "closed")
+        .count();
     if my_recent.len() >= 2 && my_closed >= 2 {
         return History::YoursRejected {
             closed: my_closed,
@@ -690,7 +769,9 @@ pub fn judge_history(hits: &[PrHit], package_id: &str, version: &str, rules: &Hi
             .unwrap_or(false);
         if merged.len() == rules.maintainer_prs && !late {
             let author = &merged[0].author;
-            let same = merged.iter().all(|hit| hit.author.eq_ignore_ascii_case(author));
+            let same = merged
+                .iter()
+                .all(|hit| hit.author.eq_ignore_ascii_case(author));
             if same && !author.is_empty() && !mine(merged[0]) {
                 return History::Maintained {
                     author: author.clone(),
@@ -708,9 +789,18 @@ mod tests {
 
     #[test]
     fn version_from_pr_titles() {
-        assert_eq!(title_version("New version: Foo.Bar version 1.2.3", "Foo.Bar").as_deref(), Some("1.2.3"));
-        assert_eq!(title_version("Update Foo.Bar to v1.2.3", "Foo.Bar").as_deref(), Some("1.2.3"));
-        assert_eq!(title_version("Foo.Bar 2.0 (#123)", "Foo.Bar").as_deref(), Some("2.0"));
+        assert_eq!(
+            title_version("New version: Foo.Bar version 1.2.3", "Foo.Bar").as_deref(),
+            Some("1.2.3")
+        );
+        assert_eq!(
+            title_version("Update Foo.Bar to v1.2.3", "Foo.Bar").as_deref(),
+            Some("1.2.3")
+        );
+        assert_eq!(
+            title_version("Foo.Bar 2.0 (#123)", "Foo.Bar").as_deref(),
+            Some("2.0")
+        );
         assert_eq!(title_version("Remove Foo.Bar", "Foo.Bar"), None);
     }
 
@@ -732,7 +822,10 @@ mod tests {
             hit(4, "New version: Foo.Bar.Beta version 1.0.0", "open", "me"),
             hit(3, "New version: Foo.Bar version 1.4.0", "open", "Me"),
         ];
-        let found: Vec<u64> = superseded(&hits, "Foo.Bar", "1.3.0", "me", Some(9)).iter().map(|h| h.number).collect();
+        let found: Vec<u64> = superseded(&hits, "Foo.Bar", "1.3.0", "me", Some(9))
+            .iter()
+            .map(|h| h.number)
+            .collect();
         assert_eq!(found, vec![8]);
     }
 
@@ -779,19 +872,31 @@ mod tests {
         ];
         assert_eq!(
             judge_history(&bot, "Foo.Bar", "1.4", &rules),
-            History::Maintained { author: "foo-bot".into(), count: 3 }
+            History::Maintained {
+                author: "foo-bot".into(),
+                count: 3
+            }
         );
         // The bot is late: past the grace period, plan anyway.
-        let late = HistoryRules { release_age_hours: Some(100.0), ..rules };
+        let late = HistoryRules {
+            release_age_hours: Some(100.0),
+            ..rules
+        };
         assert_eq!(judge_history(&bot, "Foo.Bar", "1.4", &late), History::Clear);
         // Mixed authors: nobody owns it.
         let mut mixed = bot.clone();
         mixed[1].author = "someone".into();
-        assert_eq!(judge_history(&mixed, "Foo.Bar", "1.4", &late), History::Clear);
+        assert_eq!(
+            judge_history(&mixed, "Foo.Bar", "1.4", &late),
+            History::Clear
+        );
         // A PR for this version exists.
         let mut open = bot.clone();
         open.insert(0, hit(40, "New version: Foo.Bar version 1.4", "open", "x"));
-        assert!(matches!(judge_history(&open, "Foo.Bar", "1.4", &late), History::Duplicate(_)));
+        assert!(matches!(
+            judge_history(&open, "Foo.Bar", "1.4", &late),
+            History::Duplicate(_)
+        ));
         // Your own PRs keep getting closed.
         let mine = vec![
             hit(50, "New version: Foo.Bar version 1.3", "closed", "Me"),
@@ -800,15 +905,37 @@ mod tests {
         ];
         assert!(matches!(
             judge_history(&mine, "Foo.Bar", "1.4", &late),
-            History::YoursRejected { closed: 2, of: 3, .. }
+            History::YoursRejected {
+                closed: 2,
+                of: 3,
+                ..
+            }
         ));
         // Removal PRs by a bot do not make it a maintainer.
         let removals = vec![
-            hit(3, "Automatic deletion of Foo.Bar 1.0", "merged", "wingetbot"),
-            hit(2, "Remove version: Foo.Bar version 0.9", "merged", "wingetbot"),
-            hit(1, "Remove version: Foo.Bar version 0.8", "merged", "wingetbot"),
+            hit(
+                3,
+                "Automatic deletion of Foo.Bar 1.0",
+                "merged",
+                "wingetbot",
+            ),
+            hit(
+                2,
+                "Remove version: Foo.Bar version 0.9",
+                "merged",
+                "wingetbot",
+            ),
+            hit(
+                1,
+                "Remove version: Foo.Bar version 0.8",
+                "merged",
+                "wingetbot",
+            ),
         ];
-        assert_eq!(judge_history(&removals, "Foo.Bar", "1.4", &rules), History::Clear);
+        assert_eq!(
+            judge_history(&removals, "Foo.Bar", "1.4", &rules),
+            History::Clear
+        );
     }
 
     #[test]
@@ -817,19 +944,42 @@ mod tests {
             hit(9, "New version: Foo.Bar version 1.4", "open", "x"),
             hit(8, "New version: Foo.BarBaz version 1.4", "open", "y"),
         ];
-        assert_eq!(open_duplicate(&open, "Foo.Bar", "1.4").map(|h| h.number), Some(9));
+        assert_eq!(
+            open_duplicate(&open, "Foo.Bar", "1.4").map(|h| h.number),
+            Some(9)
+        );
         assert!(open_duplicate(&open, "Foo.Bar", "1.5").is_none());
         assert!(open_duplicate(&open, "Foo.Baz", "1.4").is_none());
     }
 
     #[test]
     fn update_pr_titles() {
-        assert!(is_update_pr("New version: Foo.Bar version 1.2.3", "Foo.Bar", "1.2.3"));
+        assert!(is_update_pr(
+            "New version: Foo.Bar version 1.2.3",
+            "Foo.Bar",
+            "1.2.3"
+        ));
         assert!(is_update_pr("Foo.Bar 1.2.3", "foo.bar", "1.2.3"));
-        assert!(!is_update_pr("New version: Foo.Bar version 1.2.30", "Foo.Bar", "1.2.3"));
-        assert!(!is_update_pr("Remove version: Foo.Bar version 1.2.3", "Foo.Bar", "1.2.3"));
-        assert!(!is_update_pr("New version: Foo.BarBaz 1.2.3", "Foo.Bar", "1.2.3"));
-        assert!(!is_update_pr("New version: Foo.Bar.Beta 1.2.3", "Foo.Bar", "1.2.3"));
+        assert!(!is_update_pr(
+            "New version: Foo.Bar version 1.2.30",
+            "Foo.Bar",
+            "1.2.3"
+        ));
+        assert!(!is_update_pr(
+            "Remove version: Foo.Bar version 1.2.3",
+            "Foo.Bar",
+            "1.2.3"
+        ));
+        assert!(!is_update_pr(
+            "New version: Foo.BarBaz 1.2.3",
+            "Foo.Bar",
+            "1.2.3"
+        ));
+        assert!(!is_update_pr(
+            "New version: Foo.Bar.Beta 1.2.3",
+            "Foo.Bar",
+            "1.2.3"
+        ));
     }
 
     #[test]
@@ -864,9 +1014,21 @@ mod tests {
 
     #[test]
     fn removal_match_needs_the_whole_identifier() {
-        assert!(!is_removal_pr("Remove version: Foo.BarBaz version 1.0", "Foo.Bar", "1.0"));
-        assert!(!is_removal_pr("Remove version: Foo.Bar.Beta version 1.0", "Foo.Bar", "1.0"));
-        assert!(is_removal_pr("Remove version: Foo.Bar version 1.0", "Foo.Bar", "1.0"));
+        assert!(!is_removal_pr(
+            "Remove version: Foo.BarBaz version 1.0",
+            "Foo.Bar",
+            "1.0"
+        ));
+        assert!(!is_removal_pr(
+            "Remove version: Foo.Bar.Beta version 1.0",
+            "Foo.Bar",
+            "1.0"
+        ));
+        assert!(is_removal_pr(
+            "Remove version: Foo.Bar version 1.0",
+            "Foo.Bar",
+            "1.0"
+        ));
     }
 
     #[test]
@@ -874,6 +1036,11 @@ mod tests {
         assert!(parse_search_body("<html>rate limited</html>").is_err());
         assert!(parse_search_body(r#"{"message":"Validation Failed"}"#).is_err());
         assert!(parse_search_body(r#"{"incomplete_results":true,"items":[]}"#).is_err());
-        assert_eq!(parse_search_body(r#"{"incomplete_results":false,"items":[]}"#).unwrap().len(), 0);
+        assert_eq!(
+            parse_search_body(r#"{"incomplete_results":false,"items":[]}"#)
+                .unwrap()
+                .len(),
+            0
+        );
     }
 }

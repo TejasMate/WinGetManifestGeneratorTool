@@ -62,11 +62,23 @@ pub fn get(state: &State, repos: &[String], token: Option<&str>) -> HashMap<Stri
             }
         };
         for (index, repo) in chunk.iter().enumerate() {
-            let Some(node) = data.get(format!("r{index}")).filter(|n| !n.is_null()) else { continue };
+            let Some(node) = data.get(format!("r{index}")).filter(|n| !n.is_null()) else {
+                continue;
+            };
             let info = RepoInfo {
-                archived: node.get("isArchived").and_then(|v| v.as_bool()).unwrap_or(false),
-                name_with_owner: node.get("nameWithOwner").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                stars: node.get("stargazerCount").and_then(|v| v.as_u64()).unwrap_or(0),
+                archived: node
+                    .get("isArchived")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                name_with_owner: node
+                    .get("nameWithOwner")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                stars: node
+                    .get("stargazerCount")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0),
             };
             let _ = state.save_repo_info(repo, &info);
             found.insert(repo.clone(), info);
@@ -88,10 +100,18 @@ mod tests {
 
     #[test]
     fn moved_repos() {
-        let info = RepoInfo { archived: false, name_with_owner: "NewOwner/tool".into(), stars: 5 };
+        let info = RepoInfo {
+            archived: false,
+            name_with_owner: "NewOwner/tool".into(),
+            stars: 5,
+        };
         assert_eq!(info.moved_to("oldowner/tool"), Some("NewOwner/tool"));
         assert_eq!(info.moved_to("newowner/TOOL"), None);
-        let unknown = RepoInfo { archived: false, name_with_owner: String::new(), stars: 0 };
+        let unknown = RepoInfo {
+            archived: false,
+            name_with_owner: String::new(),
+            stars: 0,
+        };
         assert_eq!(unknown.moved_to("a/b"), None);
     }
 }

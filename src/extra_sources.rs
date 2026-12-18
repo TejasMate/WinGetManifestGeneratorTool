@@ -22,10 +22,16 @@ fn git_tags(url: &str) -> Vec<String> {
         .env("GIT_TERMINAL_PROMPT", "0")
         // Ask git itself to give up on a slow connection too.
         .args([
-            "-c", "credential.interactive=false",
-            "-c", "http.lowSpeedLimit=1",
-            "-c", "http.lowSpeedTime=10",
-            "ls-remote", "--tags", "--refs", url,
+            "-c",
+            "credential.interactive=false",
+            "-c",
+            "http.lowSpeedLimit=1",
+            "-c",
+            "http.lowSpeedTime=10",
+            "ls-remote",
+            "--tags",
+            "--refs",
+            url,
         ]);
     let output = crate::run_with_timeout(&mut command, Duration::from_secs(20));
     match output {
@@ -312,7 +318,12 @@ pub fn sourcehut_project(url: &str) -> Option<String> {
     let start = lower.find(marker)? + marker.len();
     let rest = &url[start..];
     let mut segments = rest.split('/');
-    let owner_raw = segments.next()?.split(['?', '#']).next().unwrap_or("").trim();
+    let owner_raw = segments
+        .next()?
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
     if owner_raw.is_empty() {
         return None;
     }
@@ -320,7 +331,12 @@ pub fn sourcehut_project(url: &str) -> Option<String> {
     if owner.is_empty() {
         return None;
     }
-    let repo_raw = segments.next()?.split(['?', '#']).next().unwrap_or("").trim();
+    let repo_raw = segments
+        .next()?
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
     let repo = repo_raw.strip_suffix(".git").unwrap_or(repo_raw);
     if repo.is_empty() {
         return None;
@@ -336,15 +352,20 @@ pub fn sourcehut_latest(url: &str) -> Option<String> {
     max_version(tags.iter().map(String::as_str))
 }
 
-
 /// Keep only segments that look like a version: start with a digit and have
 /// a dot or are a full number. Folder names like AkelPad-4 are not versions.
 pub fn sourceforge_best(files: &[String]) -> Option<String> {
     let mut candidates: HashSet<String> = HashSet::new();
     for file in files {
         for part in file.split('/') {
-            let part = part.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-' && c != '_');
-            let looks_version = part.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+            let part = part.trim_matches(|c: char| {
+                !c.is_ascii_alphanumeric() && c != '.' && c != '-' && c != '_'
+            });
+            let looks_version = part
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_digit())
+                .unwrap_or(false)
                 && (part.contains('.') || part.chars().all(|c| c.is_ascii_digit()));
             if looks_version {
                 candidates.insert(part.to_string());
@@ -430,7 +451,11 @@ pub fn sourceforge_folder(url: &str) -> String {
         .filter(|segment| !segment.is_empty())
         .map(percent_decode)
         .collect();
-    if segments.last().map(|s| s.eq_ignore_ascii_case("download")).unwrap_or(false) {
+    if segments
+        .last()
+        .map(|s| s.eq_ignore_ascii_case("download"))
+        .unwrap_or(false)
+    {
         segments.pop();
     }
     segments.pop(); // the file name
@@ -512,7 +537,9 @@ fn folder_has_version(folder: &str) -> bool {
     let path = path.split_once('/').map_or("", |(_, rest)| rest);
     path.split('/').any(|segment| {
         let bytes = segment.as_bytes();
-        bytes.windows(3).any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit())
+        bytes
+            .windows(3)
+            .any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit())
     })
 }
 
@@ -539,7 +566,10 @@ pub fn version_file_urls(installer_url: &str) -> Vec<String> {
     if folder_has_version(folder) {
         return Vec::new();
     }
-    vec![format!("{folder}latest.yml"), format!("{folder}latest.json")]
+    vec![
+        format!("{folder}latest.yml"),
+        format!("{folder}latest.json"),
+    ]
 }
 
 /// Read a version from a `latest.yml` or `latest.json` body.
@@ -551,14 +581,18 @@ pub fn version_file_urls(installer_url: &str) -> Vec<String> {
 /// Split out so tests need no network.
 pub fn parse_version_file(body: &str) -> Option<String> {
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(body) {
-        let feed = ["files", "path", "platforms"].iter().any(|key| value.get(key).is_some());
+        let feed = ["files", "path", "platforms"]
+            .iter()
+            .any(|key| value.get(key).is_some());
         let version = value.get("version").and_then(|v| v.as_str()).map(str::trim);
         return match (feed, version) {
             (true, Some(version)) if !version.is_empty() => Some(version.to_string()),
             _ => None,
         };
     }
-    let has_feed_key = body.lines().any(|line| line.starts_with("files:") || line.starts_with("path:"));
+    let has_feed_key = body
+        .lines()
+        .any(|line| line.starts_with("files:") || line.starts_with("path:"));
     if !has_feed_key {
         return None;
     }
@@ -675,15 +709,23 @@ mod tests {
         );
         assert_eq!(gitlab_project("https://example.com/a/b"), None);
         assert_eq!(
-            gitlab_project("https://gitlab.gnome.org/GNOME/gimp/-/package_files/1/download").as_deref(),
+            gitlab_project("https://gitlab.gnome.org/GNOME/gimp/-/package_files/1/download")
+                .as_deref(),
             Some("https://gitlab.gnome.org/GNOME/gimp.git")
         );
         assert_eq!(
-            gitlab_project("https://gitlab.com/group/sub/project/-/releases/v1/downloads/a.exe").as_deref(),
+            gitlab_project("https://gitlab.com/group/sub/project/-/releases/v1/downloads/a.exe")
+                .as_deref(),
             Some("https://gitlab.com/group/sub/project.git")
         );
-        assert_eq!(gitlab_project("https://graphviz.gitlab.io/download/a.exe"), None);
-        assert_eq!(gitlab_project("https://gitlab-runner-downloads.s3.amazonaws.com/a/b.exe"), None);
+        assert_eq!(
+            gitlab_project("https://graphviz.gitlab.io/download/a.exe"),
+            None
+        );
+        assert_eq!(
+            gitlab_project("https://gitlab-runner-downloads.s3.amazonaws.com/a/b.exe"),
+            None
+        );
     }
 
     #[test]
@@ -712,7 +754,11 @@ mod tests {
         );
         assert_eq!(
             forge_repo("https://code.forgejo.org/forgejo/forgejo/src/branch/main"),
-            Some(("code.forgejo.org".into(), "forgejo".into(), "forgejo".into()))
+            Some((
+                "code.forgejo.org".into(),
+                "forgejo".into(),
+                "forgejo".into()
+            ))
         );
         // Attachment links are not repos.
         assert_eq!(
@@ -728,10 +774,19 @@ mod tests {
     fn forge_source_roundtrip() {
         let text = "InstallerUrl: https://codeberg.org/tenacityteam/tenacity/releases/download/v1.3.5/tenacity.exe\n  InstallerSha256: ABC\n";
         let source = source_for(text);
-        assert!(source.starts_with("forge:https://codeberg.org/tenacityteam/tenacity/"), "{source}");
+        assert!(
+            source.starts_with("forge:https://codeberg.org/tenacityteam/tenacity/"),
+            "{source}"
+        );
         assert_eq!(
-            forge_repo("https://codeberg.org/tenacityteam/tenacity/releases/download/v1.3.5/tenacity.exe"),
-            Some(("codeberg.org".into(), "tenacityteam".into(), "tenacity".into()))
+            forge_repo(
+                "https://codeberg.org/tenacityteam/tenacity/releases/download/v1.3.5/tenacity.exe"
+            ),
+            Some((
+                "codeberg.org".into(),
+                "tenacityteam".into(),
+                "tenacity".into()
+            ))
         );
     }
 
@@ -746,7 +801,9 @@ mod tests {
             Some(("vinay.sajip".into(), "pylauncher".into()))
         );
         assert_eq!(
-            bitbucket_repo("https://www.bitbucket.org/gaubert/gmvault-official-download/downloads/x.exe"),
+            bitbucket_repo(
+                "https://www.bitbucket.org/gaubert/gmvault-official-download/downloads/x.exe"
+            ),
             Some(("gaubert".into(), "gmvault-official-download".into()))
         );
         assert_eq!(bitbucket_repo("https://example.com/a/b"), None);
@@ -758,7 +815,10 @@ mod tests {
         let body = r#"{"values":[{"name":"v1.7.4.1"},{"name":"v1.8.0.1"},{"name":"nightly"}],"next":"https://api.bitbucket.org/2.0/repositories/w/x/refs/tags?page=2"}"#;
         let tags = bitbucket_tags_from_json(body);
         assert_eq!(tags, vec!["v1.7.4.1".to_string(), "v1.8.0.1".to_string()]);
-        assert_eq!(max_version(tags.iter().map(String::as_str)).as_deref(), Some("v1.8.0.1"));
+        assert_eq!(
+            max_version(tags.iter().map(String::as_str)).as_deref(),
+            Some("v1.8.0.1")
+        );
         assert!(bitbucket_next_page(body).is_some());
         assert!(bitbucket_tags_from_json("{ not json").is_empty());
         assert!(bitbucket_tags_from_json(r#"{"values":[]}"#).is_empty());
@@ -768,12 +828,16 @@ mod tests {
     fn bitbucket_source_roundtrip() {
         let text = "InstallerUrl: https://bitbucket.org/michalhavranek/wphfxwin/downloads/wphfxwin.exe\n  InstallerSha256: ABC\n";
         let source = source_for(text);
-        assert!(source.starts_with("bitbucket:https://bitbucket.org/michalhavranek/wphfxwin/"), "{source}");
+        assert!(
+            source.starts_with("bitbucket:https://bitbucket.org/michalhavranek/wphfxwin/"),
+            "{source}"
+        );
     }
 
     #[test]
     fn version_file_urls_share_installer_folder() {
-        let urls = version_file_urls("https://download.example.org/app/win/App-Setup.exe?download=1");
+        let urls =
+            version_file_urls("https://download.example.org/app/win/App-Setup.exe?download=1");
         assert_eq!(
             urls,
             vec![
@@ -787,7 +851,12 @@ mod tests {
     #[test]
     fn versioned_folders_are_not_probed() {
         // The file in a release folder describes that same release.
-        assert!(version_file_urls("https://github.com/microsoft/winget-cli/releases/download/v1.12.350/a.exe").is_empty());
+        assert!(
+            version_file_urls(
+                "https://github.com/microsoft/winget-cli/releases/download/v1.12.350/a.exe"
+            )
+            .is_empty()
+        );
         assert!(version_file_urls("https://cdn.example.org/app/2.5/App-Setup.exe").is_empty());
         // Digits and dots in the host do not count.
         assert!(!version_file_urls("https://cdn1.2x.example.org/app/App-Setup.exe").is_empty());
@@ -805,15 +874,27 @@ mod tests {
     #[test]
     fn parse_version_file_ignores_what_is_not_an_update_feed() {
         // A version with no feed keys: some other file or a page.
-        assert_eq!(parse_version_file("version: 3.1.4\nname: other-tool\n"), None);
-        assert_eq!(parse_version_file(r#"{"version":"2.0.0","name":"x"}"#), None);
-        assert_eq!(parse_version_file("<html><body>version: 9.9</body></html>"), None);
+        assert_eq!(
+            parse_version_file("version: 3.1.4\nname: other-tool\n"),
+            None
+        );
+        assert_eq!(
+            parse_version_file(r#"{"version":"2.0.0","name":"x"}"#),
+            None
+        );
+        assert_eq!(
+            parse_version_file("<html><body>version: 9.9</body></html>"),
+            None
+        );
         // Updater formats with their own keys.
         assert_eq!(
             parse_version_file(r#"{"version":"1.0.1","platforms":{}}"#).as_deref(),
             Some("1.0.1")
         );
-        assert_eq!(parse_version_file("version: 1.2.3\npath: App.exe\n").as_deref(), Some("1.2.3"));
+        assert_eq!(
+            parse_version_file("version: 1.2.3\npath: App.exe\n").as_deref(),
+            Some("1.2.3")
+        );
     }
 
     #[test]
@@ -840,20 +921,30 @@ mod tests {
     fn sourcehut_source_roundtrip() {
         let text = "InstallerUrl: https://git.sr.ht/~sircmpwn/aerc/refs/v0.5.0/aerc.tar.gz\n  InstallerSha256: ABC\n";
         let source = source_for(text);
-        assert!(source.starts_with("sourcehut:https://git.sr.ht/~sircmpwn/aerc/"), "{source}");
+        assert!(
+            source.starts_with("sourcehut:https://git.sr.ht/~sircmpwn/aerc/"),
+            "{source}"
+        );
     }
 
     #[test]
     fn sourceforge_product_folder_and_versions() {
         assert_eq!(
-            sourceforge_folder("https://sourceforge.net/projects/gnuwin32/files/grep/2.5.4/grep-2.5.4-setup.exe/download"),
+            sourceforge_folder(
+                "https://sourceforge.net/projects/gnuwin32/files/grep/2.5.4/grep-2.5.4-setup.exe/download"
+            ),
             "grep"
         );
         assert_eq!(
-            sourceforge_folder("https://downloads.sourceforge.net/project/xampp/XAMPP%20Windows/8.2.12/x.exe"),
+            sourceforge_folder(
+                "https://downloads.sourceforge.net/project/xampp/XAMPP%20Windows/8.2.12/x.exe"
+            ),
             "XAMPP Windows"
         );
-        assert_eq!(sourceforge_folder("http://downloads.sourceforge.net/gnuwin32/m4-1.4.13-setup.exe"), "");
+        assert_eq!(
+            sourceforge_folder("http://downloads.sourceforge.net/gnuwin32/m4-1.4.13-setup.exe"),
+            ""
+        );
         let html = r#"<a href="/projects/gnuwin32/files/grep/2.5.4/">2.5.4</a>
             <a href="/projects/gnuwin32/files/grep/2.5.1/">2.5.1</a>
             <a href="/projects/gnuwin32/files/make/4.2.1/">make</a>

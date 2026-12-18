@@ -87,9 +87,7 @@ pub fn parse(source: &str) -> Result<Vec<Installer>, String> {
         };
         installers.push(Installer {
             url,
-            sha256: clean(item.sha256)
-                .unwrap_or_default()
-                .to_ascii_uppercase(),
+            sha256: clean(item.sha256).unwrap_or_default().to_ascii_uppercase(),
             architecture: lower(item.architecture),
             installer_type: lower(item.installer_type).or_else(|| root_type.clone()),
             nested_installer_type: lower(item.nested_installer_type)
@@ -150,14 +148,24 @@ mod compare {
     #[test]
     #[ignore]
     fn yaml_vs_lines() {
-        let files = crate::filelist::list_files(std::path::Path::new("../winget-pkgs/manifests"), "compare");
+        let files = crate::filelist::list_files(
+            std::path::Path::new("../winget-pkgs/manifests"),
+            "compare",
+        );
         let texts: Vec<(std::path::PathBuf, String)> = files
             .par_iter()
-            .map(|(_, _, path)| (path.clone(), std::fs::read_to_string(path).unwrap_or_default()))
+            .map(|(_, _, path)| {
+                (
+                    path.clone(),
+                    std::fs::read_to_string(path).unwrap_or_default(),
+                )
+            })
             .collect();
         let started = std::time::Instant::now();
-        let yaml: Vec<Result<Vec<super::Installer>, String>> =
-            texts.par_iter().map(|(_, text)| super::parse(text)).collect();
+        let yaml: Vec<Result<Vec<super::Installer>, String>> = texts
+            .par_iter()
+            .map(|(_, text)| super::parse(text))
+            .collect();
         let yaml_secs = started.elapsed().as_secs_f64();
         let started = std::time::Instant::now();
         let lines: Vec<Vec<(String, String)>> = texts
@@ -184,8 +192,14 @@ mod compare {
                     if from_yaml != lines[index] {
                         differ += 1;
                         let yaml_has_all = lines[index].iter().all(|pair| from_yaml.contains(pair));
-                        if yaml_has_all { superset += 1; } else { lost += 1; }
-                        if yaml_has_all && std::env::var_os("SHOW_ALL").is_none() { continue; }
+                        if yaml_has_all {
+                            superset += 1;
+                        } else {
+                            lost += 1;
+                        }
+                        if yaml_has_all && std::env::var_os("SHOW_ALL").is_none() {
+                            continue;
+                        }
                         if samples.len() < 20 {
                             samples.push(format!(
                                 "DIFF {}\n     yaml={:?}\n    lines={:?}",

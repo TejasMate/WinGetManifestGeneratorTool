@@ -3,25 +3,24 @@
 //! Stages: `version-cmp` -> `index` -> `sweep` -> `plan` -> `apply`.
 
 mod alltags;
-mod updatecheck;
-mod commands;
 mod applyrun;
 mod assets;
 mod candidate;
+mod commands;
 mod config;
 mod coverage;
 mod deadurl;
 mod debugcsv;
+mod engine;
 mod extra_sources;
-mod filecheck;
 mod fetch;
+mod filecheck;
 mod filelist;
 mod http;
 mod index;
-mod planner;
-mod engine;
 mod manifest;
 mod patterns;
+mod planner;
 mod prcheck;
 mod releases;
 mod repoinfo;
@@ -30,6 +29,7 @@ mod rules;
 mod shape;
 mod state;
 mod tagpick;
+mod updatecheck;
 mod vanity;
 mod version;
 
@@ -640,11 +640,7 @@ fn repo_commit(repo_root: &PathBuf) -> Option<String> {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if text.is_empty() {
-        None
-    } else {
-        Some(text)
-    }
+    if text.is_empty() { None } else { Some(text) }
 }
 
 fn cache_hit(state: &State, key: &str, commit: &Option<String>) -> bool {
@@ -662,7 +658,9 @@ fn stamp_cache(state: &State, key: &str, commit: &Option<String>) {
 
 /// One warning per command, printed only when a cache was reused.
 fn warn_cache_reuse() {
-    eprintln!("warning: using a cache keyed by commit only; it cannot see uncommitted edits under manifests/. Use --force-scan / --rebuild / --rebuild-index to rescan. New files not in git are found on a rescan.");
+    eprintln!(
+        "warning: using a cache keyed by commit only; it cannot see uncommitted edits under manifests/. Use --force-scan / --rebuild / --rebuild-index to rescan. New files not in git are found on a rescan."
+    );
 }
 
 /// Real counts from the last vanity scan, stored as one JSON value so a
@@ -699,11 +697,7 @@ fn load_index(
             .any(|package| package.extra_source.starts_with("latestyml:"));
         // One-time migration so newer extra-source rules (SourceHut,
         // self-hosted GitLab) apply to caches built before them.
-        let sourcehut_migrated = state
-            .get_meta("index_sources_v3")
-            .ok()
-            .flatten()
-            .is_some();
+        let sourcehut_migrated = state.get_meta("index_sources_v3").ok().flatten().is_some();
         if !cached.is_empty()
             && cache_hit(state, "index_commit", commit)
             && has_latest_yml
@@ -854,10 +848,15 @@ fn run_cli(cli: Cli) -> Result<u8> {
             .unwrap_or(engine::github::Repository::WINGET_PKGS)
     });
     engine::github::set_upstream(upstream_repo);
-    if let Command::Config { action: ConfigAction::Show } = &cli.command {
+    if let Command::Config {
+        action: ConfigAction::Show,
+    } = &cli.command
+    {
         let file = config::Config::locate(cli.config.as_deref());
         let token_from_env = std::env::var(&loaded.token_env).ok();
-        let env_set = token_from_env.as_deref().is_some_and(|value| !value.trim().is_empty());
+        let env_set = token_from_env
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty());
         let repository = repository_text;
         let context = config::ShowContext {
             file: file.as_deref(),
@@ -908,7 +907,10 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
                     let api = extra_sources::bitbucket_latest_from_api(&workspace, &slug);
                     println!("bitbucket: workspace={workspace} slug={slug}");
                     println!("bitbucket: refs/tags (best)={api:?}");
-                    println!("bitbucket: latest (API, else git tags)={:?}", extra_sources::bitbucket_latest(&url));
+                    println!(
+                        "bitbucket: latest (API, else git tags)={:?}",
+                        extra_sources::bitbucket_latest(&url)
+                    );
                     return Ok(());
                 }
                 if extra_sources::sourcehut_project(&url).is_some() {
@@ -927,7 +929,10 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
                         let latest = extra_sources::forge_latest_release(&host, &owner, &name);
                         println!("forge: host={host} repo={owner}/{name}");
                         println!("forge: releases/latest={latest:?}");
-                        println!("forge: latest (release, else tags)={:?}", extra_sources::forge_latest(&url));
+                        println!(
+                            "forge: latest (release, else tags)={:?}",
+                            extra_sources::forge_latest(&url)
+                        );
                     }
                     None => println!("forge: not a Codeberg/Gitea/Forgejo repo URL: {url}"),
                 }
@@ -1011,7 +1016,12 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
         }),
         Command::Plan(args) => commands::plan::run(args),
         Command::Vanity(args) => commands::vanity::run(args),
-        Command::Tags { db, max_age_days, budget_minutes, parallel } => {
+        Command::Tags {
+            db,
+            max_age_days,
+            budget_minutes,
+            parallel,
+        } => {
             let state = State::open(&db_path(db))?;
             let done = alltags::refresh(
                 &state,
@@ -1052,8 +1062,32 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
                 return Ok(());
             }
             for (kind, columns) in [
-                ("sweep", ["repos", "fetched", "behind", "new", "filtered", "pattern_review", "failed", "seconds"].as_slice()),
-                ("plan", ["candidates", "planned", "new", "skipped", "deferred", "seconds"].as_slice()),
+                (
+                    "sweep",
+                    [
+                        "repos",
+                        "fetched",
+                        "behind",
+                        "new",
+                        "filtered",
+                        "pattern_review",
+                        "failed",
+                        "seconds",
+                    ]
+                    .as_slice(),
+                ),
+                (
+                    "plan",
+                    [
+                        "candidates",
+                        "planned",
+                        "new",
+                        "skipped",
+                        "deferred",
+                        "seconds",
+                    ]
+                    .as_slice(),
+                ),
             ] {
                 let runs = state.recent_runs(kind, last);
                 println!("{kind} (last {}):", runs.len());
@@ -1061,7 +1095,10 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
                 println!(
                     "  {:<20}{}",
                     "run",
-                    columns.iter().map(|c| format!("{c:>w$}", w = width(c))).collect::<String>()
+                    columns
+                        .iter()
+                        .map(|c| format!("{c:>w$}", w = width(c)))
+                        .collect::<String>()
                 );
                 for (at, stats) in runs {
                     let cells: String = columns
@@ -1071,12 +1108,21 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
                             format!("{value:>w$}", w = width(c))
                         })
                         .collect();
-                    println!("  {:<20}{cells}", at.replace('T', " ").trim_end_matches('Z'));
+                    println!(
+                        "  {:<20}{cells}",
+                        at.replace('T', " ").trim_end_matches('Z')
+                    );
                 }
             }
             Ok(())
         }
-        Command::DebugCsv { repo_root, db, output, plan_dir, html } => {
+        Command::DebugCsv {
+            repo_root,
+            db,
+            output,
+            plan_dir,
+            html,
+        } => {
             let (repo_root, db) = (root(repo_root), db_path(db));
             let state = State::open(&db)?;
             let commit = repo_commit(&repo_root);
@@ -1092,13 +1138,33 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
             }
             Ok(())
         }
-        Command::Health { repo_root, db, json } => commands::checks::cmd_health(root(repo_root), db_path(db), json),
-        Command::RecheckPlan { plan, repo_root, db, output, pr_cache, pr_force, pr_max_age_hours } => {
-            commands::checks::cmd_recheck_plan(plan, root(repo_root), db_path(db), output, pr_cache, pr_force, pr_max_age_hours)
-        }
-        Command::RemovalScript { plan, output, repo_root } => {
-            commands::checks::cmd_removal_script(plan, output, root(repo_root))
-        }
+        Command::Health {
+            repo_root,
+            db,
+            json,
+        } => commands::checks::cmd_health(root(repo_root), db_path(db), json),
+        Command::RecheckPlan {
+            plan,
+            repo_root,
+            db,
+            output,
+            pr_cache,
+            pr_force,
+            pr_max_age_hours,
+        } => commands::checks::cmd_recheck_plan(
+            plan,
+            root(repo_root),
+            db_path(db),
+            output,
+            pr_cache,
+            pr_force,
+            pr_max_age_hours,
+        ),
+        Command::RemovalScript {
+            plan,
+            output,
+            repo_root,
+        } => commands::checks::cmd_removal_script(plan, output, root(repo_root)),
         Command::Apply(args) => {
             *exit_code = commands::apply::run(args)?;
             Ok(())
@@ -1111,10 +1177,16 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
             let config = settings();
             let state = State::open(&db_path(db))?;
             if !offline {
-                let token = config.token().context("coverage needs a GitHub token (GITHUB_TOKEN)")?;
+                let token = config
+                    .token()
+                    .context("coverage needs a GitHub token (GITHUB_TOKEN)")?;
                 let started = std::time::Instant::now();
-                let added = coverage::refresh(&state, &config.target_repo, config.coverage.days, &token)?;
-                eprintln!("coverage: {added} new merged PRs fetched in {:.0}s", started.elapsed().as_secs_f64());
+                let added =
+                    coverage::refresh(&state, &config.target_repo, config.coverage.days, &token)?;
+                eprintln!(
+                    "coverage: {added} new merged PRs fetched in {:.0}s",
+                    started.elapsed().as_secs_f64()
+                );
             }
             let my_login = config.my_login();
             let rules = coverage::Rules {
@@ -1129,7 +1201,10 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
             writer.write_record(["package_id", "winget_version", "coverage", "source"])?;
             let mut counts: std::collections::BTreeMap<(&str, String), usize> = Default::default();
             for package in &index {
-                let class = map.get(&package.package_id.to_ascii_lowercase()).copied().unwrap_or(coverage::Coverage::None);
+                let class = map
+                    .get(&package.package_id.to_ascii_lowercase())
+                    .copied()
+                    .unwrap_or(coverage::Coverage::None);
                 let source = if !package.github_repo.is_empty() {
                     "github".to_string()
                 } else if rules::for_package(&package.package_id).is_some() {
@@ -1142,7 +1217,12 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
                     }
                 };
                 *counts.entry((class.as_str(), source.clone())).or_default() += 1;
-                writer.write_record([&package.package_id, &package.winget_version, class.as_str(), &source])?;
+                writer.write_record([
+                    &package.package_id,
+                    &package.winget_version,
+                    class.as_str(),
+                    &source,
+                ])?;
             }
             writer.flush()?;
             drop(writer);
@@ -1155,7 +1235,11 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
                 out.display()
             );
             for class in ["none", "people", "automated"] {
-                let total: usize = counts.iter().filter(|((c, _), _)| *c == class).map(|(_, n)| n).sum();
+                let total: usize = counts
+                    .iter()
+                    .filter(|((c, _), _)| *c == class)
+                    .map(|(_, n)| n)
+                    .sum();
                 let parts: Vec<String> = counts
                     .iter()
                     .filter(|((c, _), _)| *c == class)
@@ -1165,7 +1249,12 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
             }
             Ok(())
         }
-        Command::RulesCheck { only, files, db, out } => {
+        Command::RulesCheck {
+            only,
+            files,
+            db,
+            out,
+        } => {
             let patterns: Vec<String> = only
                 .as_deref()
                 .unwrap_or("")
@@ -1176,7 +1265,10 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
                 .collect();
             let mut list: Vec<&rules::Rule> = rules::all()
                 .values()
-                .filter(|rule| patterns.is_empty() || patterns.iter().any(|p| config::glob_matches(p, &rule.id)))
+                .filter(|rule| {
+                    patterns.is_empty()
+                        || patterns.iter().any(|p| config::glob_matches(p, &rule.id))
+                })
                 .collect();
             list.sort_by_key(|rule| rule.id.to_ascii_lowercase());
             let winget: HashMap<String, String> = State::open(&db_path(db))
@@ -1184,60 +1276,93 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
                 .and_then(|state| state.cached_index().ok())
                 .unwrap_or_default()
                 .into_iter()
-                .map(|package| (package.package_id.to_ascii_lowercase(), package.winget_version))
+                .map(|package| {
+                    (
+                        package.package_id.to_ascii_lowercase(),
+                        package.winget_version,
+                    )
+                })
                 .collect();
-            eprintln!("rules-check: {} rules, {} WinGet packages known", list.len(), winget.len());
+            eprintln!(
+                "rules-check: {} rules, {} WinGet packages known",
+                list.len(),
+                winget.len()
+            );
             let pool = rayon::ThreadPoolBuilder::new().num_threads(16).build()?;
             let started = std::time::Instant::now();
-            let results: Vec<(String, String, String, String, String, String, String)> = pool.install(|| {
-                list.par_iter()
-                    .map(|rule| {
-                        let current = winget.get(&rule.id.to_ascii_lowercase()).cloned().unwrap_or_default();
-                        let (status, version, detail) = match rules::found(rule) {
-                            Err(error) => ("failed".to_string(), String::new(), error),
-                            Ok(found) => {
-                                let missing: Vec<&String> = if files {
-                                    found.urls.iter().filter(|url| filecheck::remote_size(url).is_err()).collect()
-                                } else {
-                                    Vec::new()
-                                };
-                                let status = if found.urls.is_empty() {
-                                    "no-urls"
-                                } else if !missing.is_empty() {
-                                    "file-missing"
-                                } else if current.is_empty() {
-                                    "not-in-winget"
-                                } else if version::is_newer(&found.version, &current) {
-                                    "newer"
-                                } else if found.version == current {
-                                    "same"
-                                } else {
-                                    "older-or-other"
-                                };
-                                let detail = if missing.is_empty() {
-                                    found.urls.join(" ")
-                                } else {
-                                    format!("missing: {}", missing.iter().map(|u| u.as_str()).collect::<Vec<_>>().join(" "))
-                                };
-                                (status.to_string(), found.version, detail)
-                            }
-                        };
-                        (
-                            rule.id.clone(),
-                            rule.kind.clone(),
-                            rule.from.clone().unwrap_or_default(),
-                            status,
-                            version,
-                            current,
-                            detail.chars().take(400).collect(),
-                        )
-                    })
-                    .collect()
-            });
+            let results: Vec<(String, String, String, String, String, String, String)> = pool
+                .install(|| {
+                    list.par_iter()
+                        .map(|rule| {
+                            let current = winget
+                                .get(&rule.id.to_ascii_lowercase())
+                                .cloned()
+                                .unwrap_or_default();
+                            let (status, version, detail) = match rules::found(rule) {
+                                Err(error) => ("failed".to_string(), String::new(), error),
+                                Ok(found) => {
+                                    let missing: Vec<&String> = if files {
+                                        found
+                                            .urls
+                                            .iter()
+                                            .filter(|url| filecheck::remote_size(url).is_err())
+                                            .collect()
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    let status = if found.urls.is_empty() {
+                                        "no-urls"
+                                    } else if !missing.is_empty() {
+                                        "file-missing"
+                                    } else if current.is_empty() {
+                                        "not-in-winget"
+                                    } else if version::is_newer(&found.version, &current) {
+                                        "newer"
+                                    } else if found.version == current {
+                                        "same"
+                                    } else {
+                                        "older-or-other"
+                                    };
+                                    let detail = if missing.is_empty() {
+                                        found.urls.join(" ")
+                                    } else {
+                                        format!(
+                                            "missing: {}",
+                                            missing
+                                                .iter()
+                                                .map(|u| u.as_str())
+                                                .collect::<Vec<_>>()
+                                                .join(" ")
+                                        )
+                                    };
+                                    (status.to_string(), found.version, detail)
+                                }
+                            };
+                            (
+                                rule.id.clone(),
+                                rule.kind.clone(),
+                                rule.from.clone().unwrap_or_default(),
+                                status,
+                                version,
+                                current,
+                                detail.chars().take(400).collect(),
+                            )
+                        })
+                        .collect()
+                });
             ensure_parent(&out)?;
             let mut writer = csv::Writer::from_path(tmp_sibling(&out))?;
-            writer.write_record(["package_id", "kind", "from", "status", "found", "winget", "detail"])?;
-            let mut by_status: std::collections::BTreeMap<(String, String), usize> = Default::default();
+            writer.write_record([
+                "package_id",
+                "kind",
+                "from",
+                "status",
+                "found",
+                "winget",
+                "detail",
+            ])?;
+            let mut by_status: std::collections::BTreeMap<(String, String), usize> =
+                Default::default();
             for row in &results {
                 writer.write_record([&row.0, &row.1, &row.2, &row.3, &row.4, &row.5, &row.6])?;
                 *by_status.entry((row.3.clone(), row.1.clone())).or_default() += 1;
@@ -1245,7 +1370,12 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
             writer.flush()?;
             drop(writer);
             commit_tmp(&out)?;
-            println!("rules-check: {} rules in {:.0}s, written to {}", results.len(), started.elapsed().as_secs_f64(), out.display());
+            println!(
+                "rules-check: {} rules in {:.0}s, written to {}",
+                results.len(),
+                started.elapsed().as_secs_f64(),
+                out.display()
+            );
             let mut totals: std::collections::BTreeMap<String, usize> = Default::default();
             for ((status, _), count) in &by_status {
                 *totals.entry(status.clone()).or_default() += count;
@@ -1284,7 +1414,12 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
             }
             let mut reasons: Vec<(String, usize)> = reasons.into_iter().collect();
             reasons.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-            println!("import-rules: {} rules written to {}, {} shards skipped", rules.len(), out.display(), skipped.len());
+            println!(
+                "import-rules: {} rules written to {}, {} shards skipped",
+                rules.len(),
+                out.display(),
+                skipped.len()
+            );
             for (why, count) in reasons.iter().take(12) {
                 println!("  {count:5}  {why}");
             }
@@ -1315,14 +1450,21 @@ mod timeout_tests {
         // A URL that cannot answer: git waits for it. The timeout must
         // stop it fast, not hang the sweep.
         command.args([
-            "-c", "credential.interactive=false",
-            "ls-remote", "--tags", "--refs",
+            "-c",
+            "credential.interactive=false",
+            "ls-remote",
+            "--tags",
+            "--refs",
             "https://192.0.2.1/never/answers.git",
         ]);
         let started = Instant::now();
         let result = run_with_timeout(&mut command, Duration::from_secs(2));
         assert!(result.is_err(), "stalled ls-remote must time out");
-        assert!(started.elapsed() < Duration::from_secs(10), "took {:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

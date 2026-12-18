@@ -15,7 +15,12 @@ pub(crate) fn cmd_health(repo_root: PathBuf, db: PathBuf, json: bool) -> Result<
         let (db_ok, db_error, index_cached, vanity_cached, file_cache_rows, last_vanity) =
             match State::open_read_only(&db) {
                 Ok(state) => {
-                    for key in ["index_commit", "vanity_commit", "vanity_built_at", "index_built_at"] {
+                    for key in [
+                        "index_commit",
+                        "vanity_commit",
+                        "vanity_built_at",
+                        "index_built_at",
+                    ] {
                         let val = state
                             .get_meta(key)
                             .ok()
@@ -61,17 +66,51 @@ pub(crate) fn cmd_health(repo_root: PathBuf, db: PathBuf, json: bool) -> Result<
     println!(
         "  repo root               : {} ({})",
         repo_root.display(),
-        if manifests_found { "manifests folder found" } else { "manifests folder NOT found" }
+        if manifests_found {
+            "manifests folder found"
+        } else {
+            "manifests folder NOT found"
+        }
     );
-    println!("  repo commit             : {}", commit.as_deref().unwrap_or("none (not a git copy)"));
-    println!("  database                : {} ({})", db.display(), if db_exists { "exists" } else { "missing (a run will create it)" });
-    println!("  database lock           : {} ({})", lock_path.display(), if lock_exists { "present: another run may be active" } else { "not present" });
+    println!(
+        "  repo commit             : {}",
+        commit.as_deref().unwrap_or("none (not a git copy)")
+    );
+    println!(
+        "  database                : {} ({})",
+        db.display(),
+        if db_exists {
+            "exists"
+        } else {
+            "missing (a run will create it)"
+        }
+    );
+    println!(
+        "  database lock           : {} ({})",
+        lock_path.display(),
+        if lock_exists {
+            "present: another run may be active"
+        } else {
+            "not present"
+        }
+    );
     match State::open_read_only(&db) {
         Ok(state) => {
-            println!("  index packages cached   : {}", state.cached_index().map(|v| v.len()).unwrap_or(0));
-            println!("  vanity packages cached  : {}", state.vanity_packages().map(|v| v.len()).unwrap_or(0));
+            println!(
+                "  index packages cached   : {}",
+                state.cached_index().map(|v| v.len()).unwrap_or(0)
+            );
+            println!(
+                "  vanity packages cached  : {}",
+                state.vanity_packages().map(|v| v.len()).unwrap_or(0)
+            );
             println!("  per-file cache rows     : {}", state.file_cache_count());
-            for key in ["index_commit", "vanity_commit", "vanity_built_at", "index_built_at"] {
+            for key in [
+                "index_commit",
+                "vanity_commit",
+                "vanity_built_at",
+                "index_built_at",
+            ] {
                 match state.get_meta(key) {
                     Ok(Some(value)) => println!("  stamp {key:<18}: {value}"),
                     _ => println!("  stamp {key:<18}: not set"),
@@ -82,7 +121,10 @@ pub(crate) fn cmd_health(repo_root: PathBuf, db: PathBuf, json: bool) -> Result<
                     "  last vanity scan        : files {} entries {} different-hash {}",
                     counts.get("files").and_then(|v| v.as_u64()).unwrap_or(0),
                     counts.get("entries").and_then(|v| v.as_u64()).unwrap_or(0),
-                    counts.get("different_hash").and_then(|v| v.as_u64()).unwrap_or(0)
+                    counts
+                        .get("different_hash")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0)
                 ),
                 None => println!("  last vanity scan        : not stored"),
             }
@@ -91,7 +133,10 @@ pub(crate) fn cmd_health(repo_root: PathBuf, db: PathBuf, json: bool) -> Result<
             if db.exists() {
                 println!("  database open           : FAILED ({error})");
             } else {
-                println!("  database open           : no database at {}", db.display());
+                println!(
+                    "  database open           : no database at {}",
+                    db.display()
+                );
                 println!("                            run `pkgscout index` first to create it");
             }
         }
@@ -130,7 +175,9 @@ pub(crate) fn cmd_recheck_plan(
     for (package_id, version, _path) in vanity::list_files(&repo_root.join("manifests")) {
         let lower = package_id.to_ascii_lowercase();
         let keep = match newest.get(&lower) {
-            Some(current) => version::compare_versions(&version, current) == std::cmp::Ordering::Greater,
+            Some(current) => {
+                version::compare_versions(&version, current) == std::cmp::Ordering::Greater
+            }
             None => true,
         };
         if keep {
@@ -208,12 +255,24 @@ pub(crate) fn cmd_recheck_plan(
         write_via_temp(path, |tmp| {
             let mut writer = csv::Writer::from_path(tmp)?;
             writer.write_record([
-                "PackageIdentifier", "Version", "Folder", "PlanNewestVersion",
-                "CurrentNewestVersion", "FolderExists", "PrStatus", "Verdict",
-                "PrNumbers", "PrUrls", "Error", "CacheAgeHours",
+                "PackageIdentifier",
+                "Version",
+                "Folder",
+                "PlanNewestVersion",
+                "CurrentNewestVersion",
+                "FolderExists",
+                "PrStatus",
+                "Verdict",
+                "PrNumbers",
+                "PrUrls",
+                "Error",
+                "CacheAgeHours",
             ])?;
             for row in &out {
-                let age = row.cache_age_hours.map(|v| format!("{v:.1}")).unwrap_or_default();
+                let age = row
+                    .cache_age_hours
+                    .map(|v| format!("{v:.1}"))
+                    .unwrap_or_default();
                 writer.write_record([
                     row.package_id.as_str(),
                     row.version.as_str(),
@@ -223,7 +282,12 @@ pub(crate) fn cmd_recheck_plan(
                     if row.folder_exists { "true" } else { "false" },
                     row.status.as_str(),
                     row.verdict.as_str(),
-                    row.pr_numbers.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(";").as_str(),
+                    row.pr_numbers
+                        .iter()
+                        .map(|v| v.to_string())
+                        .collect::<Vec<_>>()
+                        .join(";")
+                        .as_str(),
                     row.pr_urls.join(";").as_str(),
                     row.error.as_str(),
                     age.as_str(),
@@ -280,14 +344,27 @@ pub(crate) fn cmd_removal_script(plan: PathBuf, output: PathBuf, repo_root: Path
     let root = repo_root.display().to_string();
     for row in &rows {
         if !folder_is_inside(&row.folder) {
-            body.push_str(&format!("# skipped {} version {}: folder {:?} is outside the repository\n\n", row.package_id, row.version, row.folder));
+            body.push_str(&format!(
+                "# skipped {} version {}: folder {:?} is outside the repository\n\n",
+                row.package_id, row.version, row.folder
+            ));
             continue;
         }
-        let branch = format!("remove-{}-{}", slugify(&row.package_id), slugify(&row.version));
-        body.push_str(&format!("# {} version {} (keep newest {})\n", row.package_id, row.version, row.newest_version));
+        let branch = format!(
+            "remove-{}-{}",
+            slugify(&row.package_id),
+            slugify(&row.version)
+        );
+        body.push_str(&format!(
+            "# {} version {} (keep newest {})\n",
+            row.package_id, row.version, row.newest_version
+        ));
         body.push_str(&format!("git -C \"{root}\" checkout -b {branch}\n"));
         body.push_str(&format!("git -C \"{root}\" rm -r \"{}\"\n", row.folder));
-        body.push_str(&format!("git -C \"{root}\" commit -m \"Remove version: {} version {}\"\n\n", row.package_id, row.version));
+        body.push_str(&format!(
+            "git -C \"{root}\" commit -m \"Remove version: {} version {}\"\n\n",
+            row.package_id, row.version
+        ));
     }
     write_via_temp(&output, |tmp| {
         std::fs::write(tmp, &body)?;
@@ -297,7 +374,11 @@ pub(crate) fn cmd_removal_script(plan: PathBuf, output: PathBuf, repo_root: Path
         &output,
         serde_json::json!({"commit": repo_commit(&repo_root), "folders": rows.len(), "dry_run": true}),
     );
-    println!("removal script (dry run, nothing executed): {} folders -> {}", rows.len(), output.display());
+    println!(
+        "removal script (dry run, nothing executed): {} folders -> {}",
+        rows.len(),
+        output.display()
+    );
     println!("  review the file, then run the lines by hand. No PR was opened.");
     Ok(())
 }

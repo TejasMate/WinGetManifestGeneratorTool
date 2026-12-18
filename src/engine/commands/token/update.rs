@@ -38,10 +38,7 @@ impl UpdateToken {
 
         credential.set_password(token.expose_secret())?;
 
-        println!(
-            "{} stored token in platform's secure storage",
-            success()
-        );
+        println!("{} stored token in platform's secure storage", success());
 
         Ok(())
     }

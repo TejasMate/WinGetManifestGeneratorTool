@@ -331,7 +331,10 @@ where
     const DELIMITERS: [char; 2] = [' ', ','];
     eprintln!("  ({})", T::help_message());
     loop {
-        let input = read_line(&format!("{} (comma/space separated, optional):", T::plural_name()))?;
+        let input = read_line(&format!(
+            "{} (comma/space separated, optional):",
+            T::plural_name()
+        ))?;
         let raw_items: BTreeSet<&str> = input
             .split(|c| DELIMITERS.contains(&c))
             .filter(|s| !s.is_empty())
@@ -422,9 +425,7 @@ where
 {
     let flags: Vec<T> = T::all().iter().collect();
     let chosen = multi_select_prompt(&format!("{}:", T::name()), flags, false, 0)?;
-    Ok(chosen
-        .into_iter()
-        .fold(T::empty(), |acc, flag| acc | flag))
+    Ok(chosen.into_iter().fold(T::empty(), |acc, flag| acc | flag))
 }
 
 pub fn multi_select_prompt<T: Display>(
@@ -457,7 +458,10 @@ pub fn multi_select_prompt<T: Display>(
         } else {
             let mut parsed = Vec::new();
             let mut ok = true;
-            for part in input.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()) {
+            for part in input
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|s| !s.is_empty())
+            {
                 match part.parse::<usize>() {
                     Ok(n) if (1..=options.len()).contains(&n) => {
                         if !parsed.contains(&(n - 1)) {
@@ -465,7 +469,10 @@ pub fn multi_select_prompt<T: Display>(
                         }
                     }
                     _ => {
-                        eprintln!("Invalid selection '{part}'; expected 1..={}.", options.len());
+                        eprintln!(
+                            "Invalid selection '{part}'; expected 1..={}.",
+                            options.len()
+                        );
                         ok = false;
                         break;
                     }

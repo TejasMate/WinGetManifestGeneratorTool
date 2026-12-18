@@ -88,7 +88,9 @@ pub(crate) fn explain_behind(source: &str) -> &'static str {
         "atom" => "GitHub release feed is newer",
         "atom-cached" => "GitHub release feed unchanged, still newer",
         "tags" => "Git tags are newer",
-        "extra-source" => "Extra source (GitLab/Codeberg/Gitea/Forgejo/Bitbucket/SourceForge/latest.yml) is newer",
+        "extra-source" => {
+            "Extra source (GitLab/Codeberg/Gitea/Forgejo/Bitbucket/SourceForge/latest.yml) is newer"
+        }
         "swept" => "Checked this run; upstream is newer",
         "cached" => "From cache; upstream is newer",
         _ => "upstream is newer",
@@ -152,7 +154,10 @@ pub(crate) fn cmd_sweep(args: SweepArgs) -> Result<()> {
         .collect();
     let ruled = crate::rules::apply(&mut selected);
     if ruled > 0 {
-        eprintln!("sweep: {ruled} packages follow a source rule ({})", settings().rules_dir.display());
+        eprintln!(
+            "sweep: {ruled} packages follow a source rule ({})",
+            settings().rules_dir.display()
+        );
     }
 
     let grouped = index::group_by_repo(&selected);
@@ -186,13 +191,17 @@ pub(crate) fn cmd_sweep(args: SweepArgs) -> Result<()> {
         let has_upstream = entry.and_then(|value| value.upstream.as_ref()).is_some();
         // Rows saved before tag lists were kept have no list. Fetch them
         // once without the ETag, else the feed answers 304 with no body.
-        let has_tags = entry.map(|value| !value.versions.is_empty()).unwrap_or(false);
+        let has_tags = entry
+            .map(|value| !value.versions.is_empty())
+            .unwrap_or(false);
         if fresh && has_upstream && has_tags && !force {
             continue;
         }
         // Without a tag list or a release date on record, fetch the full
         // feed once (a 304 answer has no body to read them from).
-        let has_date = entry.map(|value| value.latest_epoch.is_some()).unwrap_or(false);
+        let has_date = entry
+            .map(|value| value.latest_epoch.is_some())
+            .unwrap_or(false);
         let feed_repo = entry
             .map(|value| value.source.starts_with("atom"))
             .unwrap_or(false);
@@ -270,9 +279,8 @@ pub(crate) fn cmd_sweep(args: SweepArgs) -> Result<()> {
             );
             cache_reused = true;
             vanity_packages = stored.clone();
-        } else if let Some(path) = vanity_csv
-            .as_ref()
-            .filter(|path| csv_commit_is_stale(path, commit.as_deref()).is_none_or(|stale| {
+        } else if let Some(path) = vanity_csv.as_ref().filter(|path| {
+            csv_commit_is_stale(path, commit.as_deref()).is_none_or(|stale| {
                 if stale {
                     eprintln!(
                         "sweep: {} was made for another winget-pkgs commit; scanning instead",
@@ -280,8 +288,8 @@ pub(crate) fn cmd_sweep(args: SweepArgs) -> Result<()> {
                     );
                 }
                 !stale
-            }))
-        {
+            })
+        }) {
             eprintln!(
                 "sweep: VanityUrl from {} as asked{}",
                 path.display(),
@@ -345,7 +353,8 @@ pub(crate) fn cmd_sweep(args: SweepArgs) -> Result<()> {
             let raw_best = version::max_version(tags.iter().map(String::as_str));
             // The package's own tag pattern, learned from its WinGet versions,
             // decides first when it is confident; the rules otherwise.
-            let learn_tags = alltags::for_learning(stored_tags.get(&repo.to_ascii_lowercase()), tags);
+            let learn_tags =
+                alltags::for_learning(stored_tags.get(&repo.to_ascii_lowercase()), tags);
             let pattern = patterns::learn_for(&package.package_id, &package.versions, &learn_tags);
             let decision = tagpick::pick_with_pattern(
                 tags,
@@ -396,9 +405,7 @@ pub(crate) fn cmd_sweep(args: SweepArgs) -> Result<()> {
         let extra_ttl = ttl_hours * 3600.0;
         let extra_packages: Vec<&index::PackageRef> = selected
             .iter()
-            .filter(|package| {
-                package.github_repo.is_empty() && !package.extra_source.is_empty()
-            })
+            .filter(|package| package.github_repo.is_empty() && !package.extra_source.is_empty())
             .collect();
         let count = extra_packages.len();
         let mut cache_keys: Vec<String> = Vec::with_capacity(count);
@@ -424,12 +431,13 @@ pub(crate) fn cmd_sweep(args: SweepArgs) -> Result<()> {
                 .flatten()
                 .map(|value| !value.is_empty())
                 .unwrap_or(false);
-            let ttl = if had_answer { extra_ttl } else { EMPTY_SOURCE_RECHECK_SECONDS };
-            let fresh = cached_at
-                .map(|time| now - time < ttl)
-                .unwrap_or(false)
-                && !force_extra
-                && !force;
+            let ttl = if had_answer {
+                extra_ttl
+            } else {
+                EMPTY_SOURCE_RECHECK_SECONDS
+            };
+            let fresh =
+                cached_at.map(|time| now - time < ttl).unwrap_or(false) && !force_extra && !force;
             fresh_flags.push(fresh);
             if fresh {
                 let upstream = state
@@ -442,9 +450,7 @@ pub(crate) fn cmd_sweep(args: SweepArgs) -> Result<()> {
                 cached_upstreams.push(None);
             }
         }
-        let due_indices: Vec<usize> = (0..count)
-            .filter(|&index| !fresh_flags[index])
-            .collect();
+        let due_indices: Vec<usize> = (0..count).filter(|&index| !fresh_flags[index]).collect();
         eprintln!(
             "sweep: extra sources: {} to probe, {} from cache (sources with no answer are asked weekly)",
             due_indices.len(),
@@ -511,8 +517,7 @@ pub(crate) fn cmd_sweep(args: SweepArgs) -> Result<()> {
                 if settings().skip_reason(&package.package_id).is_some() {
                     skip_listed += 1;
                 } else if let Ok(clean) = judged {
-                    let (repo, _url) =
-                        package.extra_source.split_once(':').unwrap_or(("", ""));
+                    let (repo, _url) = package.extra_source.split_once(':').unwrap_or(("", ""));
                     extra_rows.push(crate::fetch::SweepRow {
                         package_id: package.package_id.clone(),
                         repo: repo.to_string(),
@@ -606,7 +611,9 @@ pub(crate) fn cmd_sweep(args: SweepArgs) -> Result<()> {
     let mut empty = 0usize;
     let mut failed_no_cache = 0usize;
     for outcome in &outcomes {
-        let Some(error) = &outcome.error else { continue };
+        let Some(error) = &outcome.error else {
+            continue;
+        };
         match outcome.source.as_str() {
             "missing" => gone += 1,
             "empty" => empty += 1,
@@ -631,11 +638,10 @@ pub(crate) fn cmd_sweep(args: SweepArgs) -> Result<()> {
         }
     }
     println!("    unresolved              : {}", stats.unresolved);
+    println!("  packages behind upstream  : {}", rows.len());
     println!(
-        "  packages behind upstream  : {}",
-        rows.len()
+        "  skipped by tag filter     : {rejected_by_filter} (prerelease, other component, other major line, other numbering)"
     );
-    println!("  skipped by tag filter     : {rejected_by_filter} (prerelease, other component, other major line, other numbering)");
     println!("  on the skip list          : {skip_listed}");
     println!("  tag outside its pattern   : {pattern_review} (review; see debug-csv)");
     for row in rows.iter().take(3) {
@@ -698,7 +704,9 @@ pub(crate) fn cmd_sweep(args: SweepArgs) -> Result<()> {
     // then the run must fail visibly instead of planning from stale data.
     let outage_limit = 20usize.max(due.len() / 20);
     if failed_no_cache > outage_limit {
-        anyhow::bail!("{failed_no_cache} repositories failed with no cached upstream value (limit {outage_limit}): likely a network or GitHub outage");
+        anyhow::bail!(
+            "{failed_no_cache} repositories failed with no cached upstream value (limit {outage_limit}): likely a network or GitHub outage"
+        );
     }
     Ok(())
 }

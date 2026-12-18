@@ -5,8 +5,8 @@
 //! The newest version is found with WinGet version order, not string sort.
 //! Package and version come from the file name and folder name on disk.
 
-use crate::write_via_temp;
 use crate::version::compare_versions;
+use crate::write_via_temp;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -14,7 +14,12 @@ use std::path::Path;
 type Entry = (String, String, String, String);
 
 /// One file read: (package, parsed (url, sha) pairs, error, cached size/mtime).
-type ReadResult = (String, Option<Vec<(String, String)>>, Option<String>, Option<(i64, i64)>);
+type ReadResult = (
+    String,
+    Option<Vec<(String, String)>>,
+    Option<String>,
+    Option<(i64, i64)>,
+);
 
 #[derive(Debug, Clone)]
 pub struct VanityRow {
@@ -287,7 +292,9 @@ pub fn read_entries_report(
                 }
             })
             .collect();
-        for ((_pid, pairs, err, stat2), (package_id, version, path)) in results.into_iter().zip(chunk.iter()) {
+        for ((_pid, pairs, err, stat2), (package_id, version, path)) in
+            results.into_iter().zip(chunk.iter())
+        {
             let key = file_key(path);
             seen_keys.insert(key.clone());
             if let Some(e) = err {
@@ -305,13 +312,31 @@ pub fn read_entries_report(
                     cache_rows.push((key, size, mtime, text));
                 }
             }
-            entries.extend(pairs.into_iter().map(|(url, sha)| (package_id.clone(), version.clone(), url, sha)));
+            entries.extend(
+                pairs
+                    .into_iter()
+                    .map(|(url, sha)| (package_id.clone(), version.clone(), url, sha)),
+            );
         }
         done += chunk.len();
-        eprintln!("vanity: read {done}/{total} files ({:.2}s)", started.elapsed().as_secs_f64());
+        eprintln!(
+            "vanity: read {done}/{total} files ({:.2}s)",
+            started.elapsed().as_secs_f64()
+        );
     }
-    eprintln!("vanity: read {} entries in {:.2}s", entries.len(), started.elapsed().as_secs_f64());
-    ReadReport { entries, unreadable, reused, parsed, cache_rows, seen_keys }
+    eprintln!(
+        "vanity: read {} entries in {:.2}s",
+        entries.len(),
+        started.elapsed().as_secs_f64()
+    );
+    ReadReport {
+        entries,
+        unreadable,
+        reused,
+        parsed,
+        cache_rows,
+        seen_keys,
+    }
 }
 
 /// Packages (lowercase) that reuse one installer URL across versions with
@@ -389,10 +414,10 @@ fn parse_package_ids(text: &str) -> HashSet<String> {
     // Rust CSV puts Kind in column 9; the old Python CSV puts it in
     // column 6. A package is vanity only for a different-hash row.
     // Same-hash rows must not mark a package as vanity.
-    let kind_idx = reader
-        .headers()
-        .ok()
-        .and_then(|h| h.iter().position(|name| name.trim().eq_ignore_ascii_case("Kind")));
+    let kind_idx = reader.headers().ok().and_then(|h| {
+        h.iter()
+            .position(|name| name.trim().eq_ignore_ascii_case("Kind"))
+    });
     let distinct_idx = reader.headers().ok().and_then(|h| {
         h.iter()
             .position(|name| name.trim().eq_ignore_ascii_case("DistinctSha256Count"))
@@ -433,38 +458,38 @@ pub fn load_package_set(path: &Path) -> anyhow::Result<HashSet<String>> {
 /// Write scan rows as CSV. Called only when --output or legacy --out is given.
 pub fn write_scan_csv(rows: &[VanityRow], out: &Path) -> anyhow::Result<()> {
     write_via_temp(&out.to_path_buf(), |path| {
-    if let Some(parent) = out.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut writer = csv::Writer::from_path(path)?;
-    writer.write_record([
-        "PackageIdentifier",
-        "InstallerUrl",
-        "Versions",
-        "VersionCount",
-        "NewestVersion",
-        "OldVersions",
-        "OldVersionCount",
-        "DistinctSha256Count",
-        "Kind",
-    ])?;
-    for row in rows {
+        if let Some(parent) = out.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut writer = csv::Writer::from_path(path)?;
         writer.write_record([
-            row.package_id.as_str(),
-            row.installer_url.as_str(),
-            row.versions.join(";").as_str(),
-            row.versions.len().to_string().as_str(),
-            row.newest_version.as_str(),
-            row.old_versions.join(";").as_str(),
-            row.old_versions.len().to_string().as_str(),
-            row.distinct_sha256_count.to_string().as_str(),
-            "different-hash",
+            "PackageIdentifier",
+            "InstallerUrl",
+            "Versions",
+            "VersionCount",
+            "NewestVersion",
+            "OldVersions",
+            "OldVersionCount",
+            "DistinctSha256Count",
+            "Kind",
         ])?;
-    }
-    writer.flush()?;
-    Ok(())
+        for row in rows {
+            writer.write_record([
+                row.package_id.as_str(),
+                row.installer_url.as_str(),
+                row.versions.join(";").as_str(),
+                row.versions.len().to_string().as_str(),
+                row.newest_version.as_str(),
+                row.old_versions.join(";").as_str(),
+                row.old_versions.len().to_string().as_str(),
+                row.distinct_sha256_count.to_string().as_str(),
+                "different-hash",
+            ])?;
+        }
+        writer.flush()?;
+        Ok(())
     })
 }
 
@@ -628,7 +653,11 @@ pub fn live_sha256(url: &str) -> anyhow::Result<String> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(hasher.finalize().iter().map(|byte| format!("{byte:02X}")).collect())
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect())
 }
 
 /// What the live file says about removing one old version.
@@ -667,7 +696,11 @@ pub fn verify_live(
     let mut recorded: HashMap<(String, String, String), HashSet<String>> = HashMap::new();
     for (package_id, version, url, sha, _folder) in entries {
         recorded
-            .entry((package_id.to_ascii_lowercase(), version.clone(), url.to_ascii_lowercase()))
+            .entry((
+                package_id.to_ascii_lowercase(),
+                version.clone(),
+                url.to_ascii_lowercase(),
+            ))
             .or_default()
             .insert(sha.to_ascii_uppercase());
     }
@@ -721,7 +754,10 @@ pub fn verify_live(
                     break;
                 }
                 LiveVerdict::MatchesNone => {
-                    problem = Some("the live file matches no version; the newest manifest needs a new hash".into());
+                    problem = Some(
+                        "the live file matches no version; the newest manifest needs a new hash"
+                            .into(),
+                    );
                     break;
                 }
             }
@@ -1022,9 +1058,10 @@ Installers:
         // 15.9.10 and 15.9.9 share the problem URL and the package newest
         // version (15.10.0) is kept. Test.Mixed 1.0 also has a safe URL, so
         // it is not listed. The two TeamViewer folders are listed.
-        assert!(rows
-            .iter()
-            .all(|row| row.package_id == "TeamViewer.TeamViewer.QuickSupport"));
+        assert!(
+            rows.iter()
+                .all(|row| row.package_id == "TeamViewer.TeamViewer.QuickSupport")
+        );
         assert!(rows.iter().any(|row| row.version == "15.9.10"));
         assert!(rows.iter().any(|row| row.version == "15.9.9"));
         assert!(rows.iter().all(|row| row.newest_version == "15.10.0"));
@@ -1074,8 +1111,17 @@ mod live_tests {
     #[test]
     fn live_hash_decides_removal() {
         let set = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
-        assert_eq!(live_verdict("aa", &set(&["AA"]), &set(&["BB"])), LiveVerdict::Remove);
-        assert_eq!(live_verdict("bb", &set(&["AA"]), &set(&["BB"])), LiveVerdict::KeepOld);
-        assert_eq!(live_verdict("cc", &set(&["AA"]), &set(&["BB"])), LiveVerdict::MatchesNone);
+        assert_eq!(
+            live_verdict("aa", &set(&["AA"]), &set(&["BB"])),
+            LiveVerdict::Remove
+        );
+        assert_eq!(
+            live_verdict("bb", &set(&["AA"]), &set(&["BB"])),
+            LiveVerdict::KeepOld
+        );
+        assert_eq!(
+            live_verdict("cc", &set(&["AA"]), &set(&["BB"])),
+            LiveVerdict::MatchesNone
+        );
     }
 }

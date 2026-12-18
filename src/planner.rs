@@ -4,9 +4,9 @@
 //! repository), because generating manifests needs the real asset URLs. Everything before it
 //! is unmetered.
 
-use anyhow::{anyhow, Context, Result};
-use serde::{Deserialize, Serialize};
 pub use crate::candidate::{CurrentManifest, PlanOptions};
+use anyhow::{Context, Result, anyhow};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
@@ -179,8 +179,14 @@ fn release_from(value: &serde_json::Value) -> Release {
     Release {
         assets,
         asset_info,
-        prerelease: value.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false),
-        draft: value.get("draft").and_then(|v| v.as_bool()).unwrap_or(false),
+        prerelease: value
+            .get("prerelease")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        draft: value
+            .get("draft")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
         published_at: value
             .get("published_at")
             .and_then(|v| v.as_str())
@@ -191,7 +197,12 @@ fn release_from(value: &serde_json::Value) -> Release {
 
 /// Look up one release by tag. Falls back to the recent release list when
 /// the tag endpoint 404s (tags containing `/` or renamed tags).
-pub fn fetch_release(repo: &str, tag: &str, token: Option<&str>, delay: Duration) -> Result<Release> {
+pub fn fetch_release(
+    repo: &str,
+    tag: &str,
+    token: Option<&str>,
+    delay: Duration,
+) -> Result<Release> {
     let encoded = crate::releases::encode(tag);
     let direct = format!("https://api.github.com/repos/{repo}/releases/tags/{encoded}");
     match get_json(&direct, token) {
@@ -272,7 +283,9 @@ pub fn releases_batch(pairs: &[(String, String)], token: &str) -> HashMap<String
     for chunk in pairs.chunks(40) {
         let mut query = String::from("query{");
         for (index, (repo, tag)) in chunk.iter().enumerate() {
-            let Some((owner, name)) = repo.split_once('/') else { continue };
+            let Some((owner, name)) = repo.split_once('/') else {
+                continue;
+            };
             let quote = |text: &str| serde_json::to_string(text).unwrap_or_default();
             query.push_str(&format!(
                 "r{index}:repository(owner:{},name:{}){{release(tagName:{}){{isDraft isPrerelease publishedAt url releaseAssets(first:100){{nodes{{downloadUrl size}}}}}}}}",
@@ -290,13 +303,25 @@ pub fn releases_batch(pairs: &[(String, String)], token: &str) -> HashMap<String
             }
         };
         for (index, (repo, tag)) in chunk.iter().enumerate() {
-            let Some(node) = data.pointer(&format!("/r{index}/release")).filter(|n| !n.is_null()) else {
+            let Some(node) = data
+                .pointer(&format!("/r{index}/release"))
+                .filter(|n| !n.is_null())
+            else {
                 continue;
             };
             let mut release = Release {
-                prerelease: node.get("isPrerelease").and_then(|v| v.as_bool()).unwrap_or(false),
-                draft: node.get("isDraft").and_then(|v| v.as_bool()).unwrap_or(false),
-                published_at: node.get("publishedAt").and_then(|v| v.as_str()).map(str::to_string),
+                prerelease: node
+                    .get("isPrerelease")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                draft: node
+                    .get("isDraft")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                published_at: node
+                    .get("publishedAt")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
                 ..Release::default()
             };
             for asset in node
@@ -309,7 +334,9 @@ pub fn releases_batch(pairs: &[(String, String)], token: &str) -> HashMap<String
                     let size = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
                     // GraphQL lists uploaded assets only; the file check
                     // still confirms each one is reachable.
-                    release.asset_info.insert(url.to_string(), (size, "uploaded".to_string()));
+                    release
+                        .asset_info
+                        .insert(url.to_string(), (size, "uploaded".to_string()));
                     release.assets.push(url.to_string());
                 }
             }
@@ -402,7 +429,11 @@ pub fn build_plan_with_options(
                 .get(&candidate.package_id.to_ascii_lowercase())
                 .copied()
                 .unwrap_or(crate::coverage::Coverage::None);
-            (class, std::cmp::Reverse(key(index)), std::cmp::Reverse(stars))
+            (
+                class,
+                std::cmp::Reverse(key(index)),
+                std::cmp::Reverse(stars),
+            )
         });
     }
 
@@ -426,7 +457,13 @@ pub fn build_plan_with_options(
             .get(&candidate.repo.to_ascii_lowercase())
             .is_some_and(|info| info.archived)
         {
-            skipped.push((index, skip_row(candidate, "review: the GitHub repository is archived".into())));
+            skipped.push((
+                index,
+                skip_row(
+                    candidate,
+                    "review: the GitHub repository is archived".into(),
+                ),
+            ));
             continue;
         }
         let saved = cache
@@ -452,7 +489,10 @@ pub fn build_plan_with_options(
             deferred += 1;
             skipped.push((
                 index,
-                skip_row(candidate, "deferred: not checked yet (max-checks reached this run)".into()),
+                skip_row(
+                    candidate,
+                    "deferred: not checked yet (max-checks reached this run)".into(),
+                ),
             ));
             continue;
         }
@@ -481,7 +521,9 @@ pub fn build_plan_with_options(
                 );
                 options.open_prs = Some(list);
             }
-            Err(error) => eprintln!("warning: open PR list failed ({error}); searching per package"),
+            Err(error) => {
+                eprintln!("warning: open PR list failed ({error}); searching per package")
+            }
         }
     }
 
@@ -494,9 +536,11 @@ pub fn build_plan_with_options(
             .map(|index| &candidates[*index])
             .filter(|candidate| candidate.repo.contains('/'))
             .filter(|candidate| {
-                !options
-                    .fixed_releases
-                    .contains_key(&format!("{}@{}", candidate.repo, candidate.tag()))
+                !options.fixed_releases.contains_key(&format!(
+                    "{}@{}",
+                    candidate.repo,
+                    candidate.tag()
+                ))
             })
             .map(|candidate| (candidate.repo.clone(), candidate.tag().to_string()))
             .collect();
@@ -564,7 +608,8 @@ pub fn build_plan_with_options(
                 if let (Some(state), true) = (cache, options.resolve_urls)
                     && let Ok(json) = serde_json::to_string(&item)
                 {
-                    let _ = state.save_plan_result(&candidate.package_id, &tag, "planned", &json, "");
+                    let _ =
+                        state.save_plan_result(&candidate.package_id, &tag, "planned", &json, "");
                 }
                 items.push((index, item));
             }
@@ -572,13 +617,16 @@ pub fn build_plan_with_options(
                 if let (Some(state), true) = (cache, options.resolve_urls)
                     && !is_transient(&reason)
                 {
-                    let _ = state.save_plan_result(&candidate.package_id, &tag, "skipped", "", &reason);
+                    let _ =
+                        state.save_plan_result(&candidate.package_id, &tag, "skipped", "", &reason);
                 }
                 skipped.push((index, skip_row(candidate, reason)));
             }
         }
     }
-    eprintln!("plan: {checked} checked now ({workers} at a time), {reused} reused from earlier runs, {deferred} deferred to the next run");
+    eprintln!(
+        "plan: {checked} checked now ({workers} at a time), {reused} reused from earlier runs, {deferred} deferred to the next run"
+    );
     items.sort_by_key(|(index, _)| *index);
     skipped.sort_by_key(|(index, _)| *index);
     items.truncate(limit);
@@ -605,10 +653,16 @@ pub fn build_plan_with_options(
 pub fn write_new(items: &[PlanItem], out_dir: &Path) -> Result<std::path::PathBuf> {
     std::fs::create_dir_all(out_dir)?;
     let path = out_dir.join("plan_new.txt");
-    let body: String = items.iter().map(|item| format!("{}\n", item.command)).collect();
+    let body: String = items
+        .iter()
+        .map(|item| format!("{}\n", item.command))
+        .collect();
     crate::write_file_atomic(&path, body)?;
     // The same items as a plan file, for `apply --plan plan_new.json`.
-    crate::write_file_atomic(&out_dir.join("plan_new.json"), serde_json::to_string_pretty(items)?)?;
+    crate::write_file_atomic(
+        &out_dir.join("plan_new.json"),
+        serde_json::to_string_pretty(items)?,
+    )?;
     Ok(path)
 }
 
@@ -661,20 +715,34 @@ mod tests {
     fn final_reasons_wait_for_a_new_tag() {
         assert!(is_final("assets: matched 0 of 1 installers"));
         assert!(is_final("review: version style differs"));
-        assert!(is_final("release lookup failed: no GitHub release for tag v1 (tag without release?)"));
+        assert!(is_final(
+            "release lookup failed: no GitHub release for tag v1 (tag without release?)"
+        ));
         // These can change with time: rechecked after recheck_hours.
         assert!(!is_final("GitHub marks the release as a prerelease"));
         assert!(!is_final("open PR already exists: https://x"));
-        assert!(!is_final("maintained by @bot: the last 3 updates were all theirs"));
-        assert!(!is_final("release is 2.0h old, younger than min_release_age_hours"));
+        assert!(!is_final(
+            "maintained by @bot: the last 3 updates were all theirs"
+        ));
+        assert!(!is_final(
+            "release is 2.0h old, younger than min_release_age_hours"
+        ));
     }
 
     #[test]
     fn only_passing_problems_are_retried() {
-        assert!(is_transient("release lookup failed: cannot reach https://x: timed out"));
-        assert!(is_transient("PR check failed (not submitting blind): search rate limited (403)"));
-        assert!(!is_transient("release lookup failed: no SourceForge files found for 1.2 in the project feed"));
-        assert!(!is_transient("release lookup failed: no GitLab release for v1 (not found (404): https://x)"));
+        assert!(is_transient(
+            "release lookup failed: cannot reach https://x: timed out"
+        ));
+        assert!(is_transient(
+            "PR check failed (not submitting blind): search rate limited (403)"
+        ));
+        assert!(!is_transient(
+            "release lookup failed: no SourceForge files found for 1.2 in the project feed"
+        ));
+        assert!(!is_transient(
+            "release lookup failed: no GitLab release for v1 (not found (404): https://x)"
+        ));
     }
 
     #[test]

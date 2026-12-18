@@ -9,7 +9,10 @@ use crate::engine::{github::client::GitHub, manifests::print_changes, token::Tok
 #[derive(Parser)]
 #[command(about = "Output the manifests for a given package and version")]
 pub struct ShowVersion {
-    #[arg(value_name = "PACKAGE_IDENTIFIER", help = "The package's unique identifier")]
+    #[arg(
+        value_name = "PACKAGE_IDENTIFIER",
+        help = "The package's unique identifier"
+    )]
     package_identifier: PackageIdentifier,
 
     #[arg(short = 'v', long = "version", help = "The package's version")]
@@ -18,7 +21,11 @@ pub struct ShowVersion {
     #[arg(short, long, help = "Switch to display the installer manifest")]
     installer_manifest: bool,
 
-    #[arg(short, long = "defaultlocale-manifest", help = "Switch to display the default locale manifest")]
+    #[arg(
+        short,
+        long = "defaultlocale-manifest",
+        help = "Switch to display the default locale manifest"
+    )]
     default_locale_manifest: bool,
 
     #[arg(short, long, help = "Switch to display all locale manifests")]
@@ -27,7 +34,13 @@ pub struct ShowVersion {
     #[arg(long, help = "Switch to display the version manifest")]
     version_manifest: bool,
 
-    #[arg(short, long, env = "GITHUB_TOKEN", hide_env_values = true, help = "GitHub personal access token with the `public_repo` scope")]
+    #[arg(
+        short,
+        long,
+        env = "GITHUB_TOKEN",
+        hide_env_values = true,
+        help = "GitHub personal access token with the `public_repo` scope"
+    )]
     token: Option<SecretString>,
 }
 

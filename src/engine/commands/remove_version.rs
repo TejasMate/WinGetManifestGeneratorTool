@@ -21,7 +21,10 @@ use crate::engine::{
     long_about = "Remove a version from the upstream repository (microsoft/winget-pkgs by default)\n\nTo remove a package, all versions of that package must be removed"
 )]
 pub struct RemoveVersion {
-    #[arg(value_name = "PACKAGE_IDENTIFIER", help = "The package's unique identifier")]
+    #[arg(
+        value_name = "PACKAGE_IDENTIFIER",
+        help = "The package's unique identifier"
+    )]
     package_identifier: PackageIdentifier,
 
     #[arg(short = 'v', long = "version", help = "The package's version")]
@@ -42,7 +45,13 @@ pub struct RemoveVersion {
     #[arg(long, env = "OPEN_PR", help = "Open pull request link automatically")]
     open_pr: bool,
 
-    #[arg(short, long, env = "GITHUB_TOKEN", hide_env_values = true, help = "GitHub personal access token with the `public_repo` scope")]
+    #[arg(
+        short,
+        long,
+        env = "GITHUB_TOKEN",
+        hide_env_values = true,
+        help = "GitHub personal access token with the `public_repo` scope"
+    )]
     token: Option<SecretString>,
 }
 
@@ -113,7 +122,10 @@ impl RemoveVersion {
         let token_manager = TokenManager::handle(self.token.clone()).await?;
 
         if !self.no_warning {
-            println!("{}", "Packages should only be removed when necessary".yellow());
+            println!(
+                "{}",
+                "Packages should only be removed when necessary".yellow()
+            );
         }
 
         let github = GitHub::new(&token_manager)?;
@@ -131,8 +143,7 @@ impl RemoveVersion {
         let latest_version = versions.last().unwrap_or_else(|| unreachable!());
         println!(
             "Latest version of {}: {}",
-            self.package_identifier,
-            latest_version
+            self.package_identifier, latest_version
         );
         let deletion_reason = match self.deletion_reason.clone() {
             Some(reason) => reason,
