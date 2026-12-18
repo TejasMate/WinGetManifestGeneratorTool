@@ -54,6 +54,7 @@ pub struct UpdateVersion {
         num_args = 1..,
         required = true,
         value_hint = clap::ValueHint::Url,
+        value_parser = crate::engine::manifests::url::parse_installer_url,
         help = "Direct download URLs of the package's installers, separated by a space",
     )]
     urls: Vec<Url>,
@@ -143,8 +144,9 @@ impl UpdateVersion {
         let version = version.parse()?;
         let urls = urls
             .iter()
-            .map(|url| url.parse())
-            .collect::<std::result::Result<Vec<Url>, _>>()?;
+            .map(|url| crate::engine::manifests::url::parse_installer_url(url))
+            .collect::<std::result::Result<Vec<Url>, _>>()
+            .map_err(|error| color_eyre::eyre::eyre!(error))?;
         let release_notes_url = release_notes_url
             .map(str::parse)
             .transpose()?;
