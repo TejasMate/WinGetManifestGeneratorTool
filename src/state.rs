@@ -310,6 +310,18 @@ impl State {
         opened
     }
 
+    /// Opens an existing database for reading only, without taking the lock or
+    /// changing anything (no new file, no schema changes). Meant for `health`,
+    /// which must work while a run holds the lock.
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        let connection = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        Ok(Self { connection, lock_path: None })
+    }
+
     pub fn get_meta(&self, key: &str) -> Result<Option<String>> {
         let mut statement = self
             .connection
@@ -1182,6 +1194,28 @@ mod lock_tests {
         assert_eq!(std::fs::read_to_string(&lock).unwrap(), std::process::id().to_string());
         // Held by this (live) process: refused.
         assert!(acquire_lock(&lock).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_only_open_works_while_the_lock_is_held_and_never_creates_a_database() {
+        let dir = std::env::temp_dir().join(format!("wt-readonly-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("state.db");
+        // No database: an error, and no file is created.
+        assert!(State::open_read_only(&db).is_err());
+        assert!(!db.exists());
+        // A run holds the lock; health can still read.
+        let run = State::open(&db).unwrap();
+        run.set_meta("index_commit", "abc").unwrap();
+        assert!(lock_path_for(&db).exists());
+        let reader = State::open_read_only(&db).unwrap();
+        assert_eq!(reader.get_meta("index_commit").unwrap().as_deref(), Some("abc"));
+        // Reading does not drop the run's lock.
+        drop(reader);
+        assert!(lock_path_for(&db).exists());
+        drop(run);
+        assert!(!lock_path_for(&db).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

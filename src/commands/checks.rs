@@ -13,7 +13,7 @@ pub(crate) fn cmd_health(repo_root: PathBuf, db: PathBuf, json: bool) -> Result<
     if json {
         let mut stamps = serde_json::Map::new();
         let (db_ok, db_error, index_cached, vanity_cached, file_cache_rows, last_vanity) =
-            match State::open(&db) {
+            match State::open_read_only(&db) {
                 Ok(state) => {
                     for key in ["index_commit", "vanity_commit", "vanity_built_at", "index_built_at"] {
                         let val = state
@@ -66,7 +66,7 @@ pub(crate) fn cmd_health(repo_root: PathBuf, db: PathBuf, json: bool) -> Result<
     println!("  repo commit             : {}", commit.as_deref().unwrap_or("none (not a git copy)"));
     println!("  database                : {} ({})", db.display(), if db_exists { "exists" } else { "missing (a run will create it)" });
     println!("  database lock           : {} ({})", lock_path.display(), if lock_exists { "present: another run may be active" } else { "not present" });
-    match State::open(&db) {
+    match State::open_read_only(&db) {
         Ok(state) => {
             println!("  index packages cached   : {}", state.cached_index().map(|v| v.len()).unwrap_or(0));
             println!("  vanity packages cached  : {}", state.vanity_packages().map(|v| v.len()).unwrap_or(0));
