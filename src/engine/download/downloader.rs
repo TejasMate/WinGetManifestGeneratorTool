@@ -304,7 +304,11 @@ impl Downloader {
         let file = tokio::fs::File::from_std(temp_file.try_clone()?);
         let mut buf_writer = BufWriter::new(file);
 
-        let mut stream = download.response.take().unwrap().bytes_stream();
+        let mut stream = download
+            .response
+            .take()
+            .ok_or_else(|| color_eyre::eyre::eyre!("the download response was already read"))?
+            .bytes_stream();
 
         let mut hasher = Sha256::new();
 

@@ -5,6 +5,7 @@ pub mod analysis;
 pub mod commands;
 pub mod download;
 pub mod github;
+pub mod limits;
 pub mod manifests;
 pub mod prompts;
 pub mod read;

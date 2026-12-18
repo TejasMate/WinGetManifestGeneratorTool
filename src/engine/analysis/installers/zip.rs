@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeSet, HashMap},
-    io,
     io::{Read, Seek, SeekFrom},
     mem,
     path::Path,
@@ -117,9 +116,11 @@ impl<R: Read + Seek> Zip<R> {
                 false,
                 1,
             )?;
-            let first_choice = chosen.first().unwrap();
+            let first_choice = chosen
+                .first()
+                .ok_or_else(|| color_eyre::eyre::eyre!("no nested file was selected"))?;
             let mut temp_file = tempfile::tempfile()?;
-            io::copy(
+            crate::engine::limits::copy_extracted(
                 &mut self.archive.by_name(first_choice.as_str())?,
                 &mut temp_file,
             )?;
@@ -170,7 +171,7 @@ fn analyze_nested_files<R: Read + Seek>(
         return Ok(None);
     };
     let mut temp_file = tempfile::tempfile()?;
-    io::copy(&mut nested_file, &mut temp_file)?;
+    crate::engine::limits::copy_extracted(&mut nested_file, &mut temp_file)?;
     temp_file.seek(SeekFrom::Start(0))?;
     let file_analyzer = Analyzer::new(&mut temp_file, first_file.relative_file_path.as_str())?;
     Ok(Some(

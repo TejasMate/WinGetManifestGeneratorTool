@@ -70,7 +70,7 @@ impl Squirrel {
 
             // Copy the .nupkg file to a temporary file
             let mut nupkg_file = tempfile::tempfile()?;
-            io::copy(&mut nupkg_reader, &mut nupkg_file)?;
+            crate::engine::limits::copy_extracted(&mut nupkg_reader, &mut nupkg_file)?;
             nupkg_file.seek(SeekFrom::Start(0))?;
 
             ZipArchive::new(NupkgReader::File(nupkg_file))

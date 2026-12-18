@@ -2,7 +2,6 @@ mod manifest;
 
 use std::{
     borrow::Cow,
-    io,
     io::{BufReader, Read, Seek},
 };
 
@@ -83,7 +82,7 @@ impl MsixBundle {
 
                     let mut embedded_msix = zip.by_name(&file_name)?;
                     let mut temp_file = tempfile::tempfile()?;
-                    io::copy(&mut embedded_msix, &mut temp_file)?;
+                    crate::engine::limits::copy_extracted(&mut embedded_msix, &mut temp_file)?;
                     Msix::new(BufReader::new(temp_file))
                 })
                 .collect::<Result<Vec<_>>>()?,

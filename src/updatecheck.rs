@@ -38,13 +38,30 @@ fn enabled() -> bool {
         && std::io::stderr().is_terminal()
 }
 
-fn cache_path() -> PathBuf {
-    std::env::temp_dir().join("pkgscout-update-check")
+/// The notice's cache file in the user's own cache folder
+/// (`%LOCALAPPDATA%\pkgscout`, `$XDG_CACHE_HOME/pkgscout` or
+/// `~/.cache/pkgscout`), never in a shared temporary folder. `None` when
+/// the user has no such folder.
+fn cache_path() -> Option<PathBuf> {
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_CACHE_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|value| !value.is_empty())
+                    .map(|home| PathBuf::from(home).join(".cache"))
+            })
+    }?;
+    base.is_absolute()
+        .then(|| base.join("pkgscout").join("update-check"))
 }
 
 /// The latest version when it is newer than this build, else `None`.
 fn newer_release() -> Option<String> {
-    let path = cache_path();
+    let path = cache_path()?;
     let now = crate::now_epoch();
     let cached = std::fs::read_to_string(&path).ok().and_then(|text| {
         let (time, version) = text.split_once(' ')?;
@@ -54,7 +71,7 @@ fn newer_release() -> Option<String> {
         Some((time, version)) if now - time < CHECK_EVERY_SECONDS => version,
         _ => {
             let version = fetch_latest().unwrap_or_default();
-            let _ = std::fs::write(&path, format!("{now} {version}"));
+            let _ = crate::write_file_atomic(&path, format!("{now} {version}"));
             version
         }
     };

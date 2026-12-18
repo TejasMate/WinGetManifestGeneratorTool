@@ -278,23 +278,25 @@ pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Resul
             ran_engine = true;
             engine_runs += 1;
 
-            let dir = std::env::temp_dir()
-                .join("pkgscout-apply")
-                .join(format!("pkgscout-{}-{index}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            if let Err(error) = std::fs::create_dir_all(&dir) {
-                let detail = format!("could not create {}: {error}", dir.display());
-                state.set_apply_result(
-                    run_id,
-                    &item.package_id,
-                    &item.version,
-                    "failed",
-                    &detail,
-                    None,
-                )?;
-                summary.failed += 1;
-                continue;
-            }
+            // A new folder with a random name, created exclusively and removed
+            // when `work_dir` goes out of scope.
+            let work_dir = match tempfile::Builder::new().prefix("pkgscout-apply-").tempdir() {
+                Ok(work_dir) => work_dir,
+                Err(error) => {
+                    let detail = format!("could not create a temporary folder: {error}");
+                    state.set_apply_result(
+                        run_id,
+                        &item.package_id,
+                        &item.version,
+                        "failed",
+                        &detail,
+                        None,
+                    )?;
+                    summary.failed += 1;
+                    continue;
+                }
+            };
+            let dir = work_dir.path().to_path_buf();
             let ctx = ApplyContext {
                 rt: &rt,
                 github,
@@ -302,7 +304,7 @@ pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Resul
                 options,
             };
             let (status, detail, pr_url) = handle_item(&ctx, item, &dir, &label, &mut summary);
-            let _ = std::fs::remove_dir_all(&dir);
+            drop(work_dir);
             state.set_apply_result(
                 run_id,
                 &item.package_id,
@@ -501,17 +503,18 @@ fn apply_dry_run_concurrent(
                         item.version,
                         item.urls.len(),
                     );
-                    let dir = std::env::temp_dir()
-                        .join("pkgscout-apply")
-                        .join(format!("pkgscout-{}-{index}", std::process::id()));
-                    let _ = std::fs::remove_dir_all(&dir);
-                    if let Err(error) = std::fs::create_dir_all(&dir) {
-                        let detail = format!("could not create {}: {error}", dir.display());
-                        return (index, true, "failed".to_string(), detail);
-                    }
+                    let work_dir =
+                        match tempfile::Builder::new().prefix("pkgscout-apply-").tempdir() {
+                            Ok(work_dir) => work_dir,
+                            Err(error) => {
+                                let detail =
+                                    format!("could not create a temporary folder: {error}");
+                                return (index, true, "failed".to_string(), detail);
+                            }
+                        };
                     let (status, detail) =
-                        dry_run_single_async(github, item, &dir, &label, options).await;
-                    let _ = std::fs::remove_dir_all(&dir);
+                        dry_run_single_async(github, item, work_dir.path(), &label, options).await;
+                    drop(work_dir);
                     (index, true, status, detail)
                 })
                 .buffer_unordered(concurrency)
