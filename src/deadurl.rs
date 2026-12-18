@@ -458,9 +458,7 @@ pub fn apply_removals(
     options: &RemovalApplyOptions<'_>,
 ) -> anyhow::Result<RemovalApplySummary> {
     use crate::engine::{
-        commands::remove_version::RemoveVersion,
-        github::{self, client::GitHub},
-        token::TokenManager,
+        commands::remove_version::RemoveVersion, github::client::GitHub, token::TokenManager,
     };
     use secrecy::{ExposeSecret, SecretString};
 
@@ -505,27 +503,10 @@ pub fn apply_removals(
         }
 
         if github_client.is_none() {
-            let repo: github::Repository = target_repo
-                .parse()
-                .map_err(|e| anyhow::anyhow!("invalid target_repo {target_repo}: {e}"))?;
-            github::set_upstream(repo);
-            let initialized = match token.filter(|t| !t.trim().is_empty()) {
-                Some(t) => {
-                    let secret = SecretString::from(t.to_owned());
-                    let client = GitHub::with_optional_token(Some(&secret))
-                        .map_err(|e| anyhow::anyhow!("GitHub init failed: {e}"))?;
-                    (client, secret, false)
-                }
-                None => {
-                    let manager = rt
-                        .block_on(TokenManager::handle(None))
-                        .map_err(|e| anyhow::anyhow!("GitHub token required: {e}"))?;
-                    let client = GitHub::new(&manager)
-                        .map_err(|e| anyhow::anyhow!("GitHub init failed: {e}"))?;
-                    (client, manager.into_token(), true)
-                }
-            };
-            github_client = Some(initialized);
+            github_client = Some(
+                crate::applyrun::init_github(&rt, token, target_repo)
+                    .map_err(|error| anyhow::anyhow!(error))?,
+            );
         }
 
         let (github, secret, _) = github_client.as_ref().unwrap();

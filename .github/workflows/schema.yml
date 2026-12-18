@@ -23,17 +23,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           if git diff --quiet -- assets/github.graphql; then
             echo "Schema unchanged."
             exit 0
           fi
-          branch="schema-refresh-$(date +%Y%m)"
+          branch="schema-refresh"
+          # One refresh at a time: leave an open pull request alone.
+          open="$(gh pr list --head "$branch" --state open --json number --jq 'length')"
+          if [ "$open" != "0" ]; then
+            echo "A schema refresh pull request is already open; not opening another."
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$branch"
           git add assets/github.graphql
           git commit -m "Refresh the GitHub GraphQL schema"
+          # The branch is the bot's own and has no open pull request here, so an
+          # old merged or closed one can be replaced.
           git push --force origin "$branch"
+          # A failure here fails the job, so it shows up in the Actions tab.
+          # Pull requests made with the default token do not start CI; push an
+          # empty commit to the branch (or close and reopen the PR) to run it.
           gh pr create --title "Refresh the GitHub GraphQL schema" \
             --body "Downloaded from docs.github.com. CI builds every query against it." \
-            --base main --head "$branch" || true
+            --base main --head "$branch"

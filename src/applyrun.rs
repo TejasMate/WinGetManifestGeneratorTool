@@ -148,7 +148,7 @@ fn clean_error(text: &str) -> String {
         .collect()
 }
 
-fn init_github(
+pub(crate) fn init_github(
     rt: &tokio::runtime::Runtime,
     token: Option<&str>,
     target_repo: &str,
