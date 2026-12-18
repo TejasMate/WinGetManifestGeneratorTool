@@ -1,12 +1,12 @@
-use std::{fmt, num::NonZeroUsize, thread};
+use std::{fmt, num::NonZeroUsize, thread, time::Duration};
 
 use camino::Utf8Path;
-use color_eyre::{Result, eyre::bail};
-use futures_util::{StreamExt, TryFutureExt, TryStreamExt, stream};
+use color_eyre::Result;
+use futures_util::{StreamExt, TryStreamExt, stream};
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use itertools::Itertools;
 use reqwest::{
-    Client,
+    Client, StatusCode,
     header::{CONTENT_DISPOSITION, CONTENT_TYPE, GetAll, HeaderMap, HeaderValue, USER_AGENT},
 };
 use sha2::{Digest, Sha256};
@@ -32,6 +32,8 @@ impl Downloader {
         "{msg}\n{spinner} {decimal_bytes:.green} {decimal_bytes_per_sec:.red} {elapsed:.blue}";
 
     const PROGRESS_CHARS: &'static str = "───";
+
+    const MAX_ATTEMPTS: u32 = 3;
 
     const APPLICATION: &'static str = "application";
 
@@ -79,10 +81,7 @@ impl Downloader {
         let multi_progress = MultiProgress::new();
 
         let downloaded_files = stream::iter(downloads.into_iter().unique())
-            .map(|url| {
-                self.pre_fetch(&self.client, url)
-                    .and_then(|download| self.fetch(download, &multi_progress))
-            })
+            .map(|url| self.download_with_retries(url, &multi_progress))
             .buffer_unordered(self.concurrent_downloads.get())
             .try_collect::<Downloads>()
             .await?;
@@ -90,6 +89,47 @@ impl Downloader {
         multi_progress.clear()?;
 
         Ok(downloaded_files)
+    }
+
+    /// Downloads one URL, retrying transient failures (dropped connections,
+    /// body read errors, timeouts, `408`/`429`/`5xx`) with exponential backoff.
+    async fn download_with_retries(
+        &self,
+        url: Url,
+        multi_progress: &MultiProgress,
+    ) -> Result<DownloadedFile> {
+        let mut attempt = 1;
+        loop {
+            let result = async {
+                let download = self.pre_fetch(&self.client, url.clone()).await?;
+                self.fetch(download, multi_progress).await
+            }
+            .await;
+            match result {
+                Err(error) if Self::is_transient(&error) && attempt < Self::MAX_ATTEMPTS => {
+                    tokio::time::sleep(Duration::from_secs(2 << attempt)).await;
+                    attempt += 1;
+                }
+                Err(error) if Self::is_transient(&error) => {
+                    return Err(error.wrap_err(format!(
+                        "the download failed after {attempt} attempts; the connection to the server was interrupted or the server was unavailable"
+                    )));
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// Whether an error is worth retrying.
+    fn is_transient(error: &color_eyre::Report) -> bool {
+        error.chain().any(|cause| {
+            if let Some(error) = cause.downcast_ref::<reqwest::Error>() {
+                return !error.is_builder() && !error.is_redirect();
+            }
+            cause
+                .downcast_ref::<HttpStatusError>()
+                .is_some_and(|error| error.is_transient())
+        })
     }
 
     /// Returns a [`HeaderMap`] of the default headers pkgscout uses when downloading installers.
@@ -141,11 +181,11 @@ impl Downloader {
             let res = client.get((***pre_download.url()).clone()).send().await?;
 
             if let Err(err) = res.error_for_status_ref() {
-                bail!(
-                    "{} returned {}",
-                    err.url().unwrap().as_str(),
-                    err.status().unwrap()
-                );
+                return Err(HttpStatusError {
+                    url: err.url().map(|url| url.as_str().to_owned()).unwrap_or_default(),
+                    status: err.status().unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                }
+                .into());
             }
 
             // Check that we're downloading an application
@@ -220,6 +260,22 @@ impl Downloader {
     }
 }
 
+/// A non-success HTTP status returned while downloading.
+#[derive(Debug, Error)]
+#[error("{url} returned {status}")]
+struct HttpStatusError {
+    url: String,
+    status: StatusCode,
+}
+
+impl HttpStatusError {
+    fn is_transient(&self) -> bool {
+        self.status.is_server_error()
+            || self.status == StatusCode::TOO_MANY_REQUESTS
+            || self.status == StatusCode::REQUEST_TIMEOUT
+    }
+}
+
 #[derive(Debug, Error)]
 pub struct ContentTypeError {
     download: PreDownload,
@@ -270,7 +326,19 @@ mod tests {
     use rstest::rstest;
     use url::Url;
 
-    use super::{ContentTypeError, PreDownload};
+    use super::{ContentTypeError, HttpStatusError, PreDownload};
+
+    #[test]
+    fn only_server_side_statuses_are_transient() {
+        let status = |status: u16| HttpStatusError {
+            url: "https://example.com/a.exe".into(),
+            status: reqwest::StatusCode::from_u16(status).unwrap(),
+        };
+        assert!(status(503).is_transient());
+        assert!(status(429).is_transient());
+        assert!(!status(404).is_transient());
+        assert!(!status(403).is_transient());
+    }
 
     #[rstest]
     #[case(&["text/html"], r#""text/html""#)]

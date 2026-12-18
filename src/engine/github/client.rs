@@ -493,6 +493,7 @@ impl GitHub {
                 winget_pkgs.default_branch_oid.clone(),
             )
             .await?;
+        let pull_request = async {
         let commit_title = CommitTitle::remove(identifier, version).to_string();
         let deletions = self
             .get_directory_content()
@@ -516,7 +517,7 @@ impl GitHub {
             .deletions(deletions)
             .create()
             .await?;
-        let pull_request = self
+        self
             .create_pull_request(
                 &winget_pkgs.id,
                 &fork.id,
@@ -528,7 +529,12 @@ impl GitHub {
                     .alternative_text(reason)
                     .build(),
             )
-            .await?;
+            .await
+        }
+        .await;
+        self.discard_branch_on_error(&fork.id, &branch_name, &pull_request)
+            .await;
+        let pull_request = pull_request?;
 
         pr_progress.finish_and_clear();
 
@@ -556,6 +562,7 @@ impl GitHub {
         let pull_request_branch = self
             .create_branch(&fork.id, &branch_name, winget_pkgs.default_branch_oid)
             .await?;
+        let result = async {
         let commit_title = commit_title(identifier, version, UpdateState::get(version, versions));
         let additions = changes
             .iter()
@@ -600,6 +607,27 @@ impl GitHub {
                 .build(),
         )
         .await
+        }
+        .await;
+        self.discard_branch_on_error(&fork.id, &branch_name, &result)
+            .await;
+        result
+    }
+
+    /// Deletes a just-created branch when a later step of the submission
+    /// failed, so a failed run does not leave an orphan branch on the fork.
+    /// Cleanup is best-effort: the original error is what the caller sees.
+    async fn discard_branch_on_error<T>(
+        &self,
+        fork_id: &Id,
+        branch_name: &str,
+        result: &Result<T, GitHubError>,
+    ) {
+        if result.is_err()
+            && let Err(error) = self.delete_branches(fork_id, [branch_name]).await
+        {
+            tracing::warn!("could not delete orphan branch {branch_name}: {error}");
+        }
     }
 }
 
