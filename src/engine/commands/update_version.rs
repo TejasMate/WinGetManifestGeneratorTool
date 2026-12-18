@@ -19,7 +19,7 @@ use tracing::warn;
 use winget_types::{
     InstallerManifest, PackageIdentifier, PackageVersion,
     installer::{Architecture, Installer, InstallerType, NestedInstallerFiles},
-    url::{DecodedUrl, ReleaseNotesUrl},
+    url::{DecodedUrl, PackageUrl, ReleaseNotesUrl},
 };
 
 use crate::engine::{
@@ -80,6 +80,9 @@ pub struct UpdateVersion {
 
     #[arg(long, value_hint = clap::ValueHint::Url, help = "URL to package's release notes")]
     release_notes_url: Option<ReleaseNotesUrl>,
+
+    #[arg(long, value_hint = clap::ValueHint::Url, help = "URL to the package's home page, replacing the previous version's")]
+    package_url: Option<PackageUrl>,
 
     #[arg(long, env = "PKGSCOUT_CREATED_WITH", help = "Name of external tool that invoked PkgScout")]
     created_with: Option<String>,
@@ -160,6 +163,7 @@ impl UpdateVersion {
             exit: true,
             edit: false,
             release_notes_url,
+            package_url: None,
             created_with: None,
             created_with_url: Some("https://github.com/TejasMate/PkgScout".parse()?),
             output: Some(output),
@@ -274,6 +278,7 @@ impl UpdateVersion {
             &self.version,
             &mut github_values,
             self.release_notes_url.as_ref(),
+            self.package_url.as_ref(),
         );
 
         let changes = manifests.create(

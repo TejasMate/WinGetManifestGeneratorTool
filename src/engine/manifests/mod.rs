@@ -11,7 +11,7 @@ use winget_types::{
     Manifest, PackageIdentifier, PackageVersion, VersionManifest,
     installer::InstallerManifest,
     locale::{DefaultLocaleManifest, LocaleManifest},
-    url::ReleaseNotesUrl,
+    url::{PackageUrl, ReleaseNotesUrl},
 };
 
 use crate::engine::{
@@ -101,12 +101,13 @@ impl Manifests {
         version: &PackageVersion,
         github_values: &mut Option<GitHubValues>,
         release_notes_url: Option<&ReleaseNotesUrl>,
+        package_url: Option<&PackageUrl>,
     ) {
         self.default_locale
-            .update(version, github_values, release_notes_url);
+            .update(version, github_values, release_notes_url, package_url);
 
         self.locales.iter_mut().for_each(|locale| {
-            locale.update(version, github_values, release_notes_url);
+            locale.update(version, github_values, release_notes_url, package_url);
         });
 
         self.version.update(version);
