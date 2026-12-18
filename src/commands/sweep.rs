@@ -438,7 +438,7 @@ pub(crate) fn cmd_sweep(args: SweepArgs) -> Result<()> {
         let mut probed: Vec<Option<String>> = vec![None; count];
         if !due_indices.is_empty() {
             let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(workers.max(32))
+                .num_threads(workers.max(1))
                 .build()
                 .expect("thread pool");
             let results: Vec<(usize, Option<String>)> = pool.install(|| {
