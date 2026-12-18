@@ -103,10 +103,10 @@ pub fn check(
 /// Before submitting: each file still answers.
 pub fn still_available(urls: &[String]) -> Result<(), String> {
     for url in urls {
-        if let Some(size) = remote_size(url)? {
-            if size < MIN_BYTES {
-                return Err(format!("file is only {size} bytes: {url}"));
-            }
+        if let Some(size) = remote_size(url)?
+            && size < MIN_BYTES
+        {
+            return Err(format!("file is only {size} bytes: {url}"));
         }
     }
     Ok(())

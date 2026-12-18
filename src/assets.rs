@@ -3,7 +3,7 @@
 //! Port of the Python tool's URL-pattern idea (`extract_url_patterns`,
 //! `extract_arch_ext_pairs`, Filter 8), made stricter: each installer URL in
 //! the newest WinGet manifest must map to exactly one asset of the new
-//! release, or the package is skipped. komac then receives one URL per
+//! release, or the package is skipped. Manifest generation then receives one URL per
 //! current installer, in the same order, instead of every `.exe`/`.msi` the
 //! release happens to carry.
 //!
@@ -14,7 +14,7 @@
 
 use std::collections::HashSet;
 
-/// Extensions komac accepts. `.zip` is allowed only when the current
+/// Extensions the manifest engine accepts. `.zip` is allowed only when the current
 /// installer is a zip too (matching needs equal extensions).
 const EXTENSIONS: [&str; 7] = [
     ".msixbundle",
@@ -149,10 +149,10 @@ pub fn parse_current_lines(text: &str) -> Vec<CurrentInstaller> {
                     url = Some(value);
                 }
             }
-        } else if let Some(value) = body.strip_prefix("Architecture:") {
-            if architecture.is_none() {
-                architecture = Some(clean_value(value).to_ascii_lowercase());
-            }
+        } else if let Some(value) = body.strip_prefix("Architecture:")
+            && architecture.is_none()
+        {
+            architecture = Some(clean_value(value).to_ascii_lowercase());
         }
     }
     if in_installers {

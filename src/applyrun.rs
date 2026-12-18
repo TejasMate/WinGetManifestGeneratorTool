@@ -1,29 +1,34 @@
-//! `apply`: run komac for each plan item, with a run log in SQLite.
+//! `apply`: run the integrated manifest engine for each plan item, with a run log in SQLite.
 //!
-//! - Each item is verified by the shared candidate step right before komac
-//!   runs (`candidate::verify_before_submit`), so unchecked rows never reach
-//!   komac and a PR that appeared since `plan` stops the item.
-//! - komac's output is shown live and also captured, to record the PR link.
-//! - Every result is saved the moment it is known: `running` before komac
-//!   starts, then `submitted`, `failed`, `skipped` or `dry-run`.
+//! - Each item is verified by the shared candidate step right before manifest
+//!   generation runs (`candidate::verify_before_submit`), so unchecked rows
+//!   never proceed and a PR that appeared since `plan` stops the item.
+//! - Every result is saved the moment it is known: `running` before generation
+//!   starts, then `submitted`, `failed`, `skipped`, `review`, or `dry-run`.
 //! - A rerun of the same plan skips items already `submitted`. An item left
 //!   `running` by an interrupted run is tried again; the PR search before it
 //!   catches a PR that was in fact created.
-//! - komac writes the manifests to a folder first (`--output --exit`). The
-//!   new installer manifest is compared with the current one: another
-//!   installer type, architecture or scope holds the item for review
-//!   (`review`). Otherwise `komac submit` sends that folder, so installers
-//!   are downloaded once.
+//! - Manifests are generated in-process into a temporary folder and compared
+//!   against the current installer manifest: another installer type,
+//!   architecture, or scope holds the item for review (`review`). Otherwise
+//!   the update PR is submitted directly via GitHub GraphQL (installers are
+//!   downloaded once).
 //! - After a submission, your older open PRs for the package are closed
 //!   with a comment pointing at the new one (`apply.close_superseded`).
 
-use crate::komac::PlanItem;
+use crate::planner::PlanItem;
+use crate::engine::{
+    commands::update_version::{PreparedUpdate, UpdateVersion},
+    github::{self, client::GitHub},
+    token::TokenManager,
+};
 use crate::state::State;
 use anyhow::Result;
+use futures_util::stream::{self, StreamExt};
 use regex::Regex;
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use secrecy::{ExposeSecret, SecretString};
+use serde::Serialize;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 pub struct ApplyOptions<'a> {
@@ -33,7 +38,7 @@ pub struct ApplyOptions<'a> {
     pub fresh: bool,
     /// Run only items whose last result was `failed`.
     pub only_failed: bool,
-    /// Run komac for at most this many items.
+    /// Run for at most this many items.
     pub limit: Option<usize>,
     /// Extra tries after a temporary failure, and the first wait.
     pub retries: u32,
@@ -49,7 +54,7 @@ pub struct ApplyOptions<'a> {
     pub my_login: Option<&'a str>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize)]
 pub struct ApplySummary {
     pub submitted: usize,
     pub dry_run: usize,
@@ -62,6 +67,20 @@ pub struct ApplySummary {
     pub results: Vec<(String, String, String, String)>,
 }
 
+impl ApplySummary {
+    /// Exit code: `0` when clean, `1` when any item failed, `2` when no items
+    /// failed but at least one item was held for `review`.
+    pub fn exit_code(&self) -> u8 {
+        if self.failed > 0 {
+            1
+        } else if self.review > 0 {
+            2
+        } else {
+            0
+        }
+    }
+}
+
 fn pr_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -70,86 +89,27 @@ fn pr_regex() -> &'static Regex {
     })
 }
 
-/// The PR link komac printed (`owner/repo#123` or a full URL), for the
+/// The PR link printed in output (`owner/repo#123` or a full URL), for the
 /// target repository only.
+#[allow(dead_code)]
 pub fn find_pr_url(output: &[String], target_repo: &str) -> Option<String> {
     for line in output.iter().rev() {
         for captures in pr_regex().captures_iter(line) {
             if captures[1].eq_ignore_ascii_case(target_repo) {
-                return Some(format!("https://github.com/{}/pull/{}", &captures[1], &captures[2]));
+                return Some(format!(
+                    "https://github.com/{}/pull/{}",
+                    &captures[1], &captures[2]
+                ));
             }
         }
     }
     None
 }
 
-/// Run komac, echo its output live, and return (success, exit code, lines).
-/// komac arguments that write the manifests for `item` into `dir` and
-/// exit without submitting.
-fn generate_args(item: &PlanItem, dir: &std::path::Path) -> Vec<String> {
-    let mut args = vec![
-        "update".to_string(),
-        item.package_id.clone(),
-        "--version".to_string(),
-        item.version.clone(),
-        "--urls".to_string(),
-    ];
-    args.extend(item.urls.iter().cloned());
-    if let Some(url) = &item.release_notes_url {
-        args.push("--release-notes-url".to_string());
-        args.push(url.clone());
-    }
-    // The PR search already ran in verify_before_submit.
-    args.push("--skip-pr-check".to_string());
-    args.push("--output".to_string());
-    args.push(dir.to_string_lossy().to_string());
-    args.push("--exit".to_string());
-    args
-}
-
-/// Run komac with `args`, showing its output live and capturing it.
-fn run_komac(args: &[String]) -> std::io::Result<(bool, i32, Vec<String>)> {
-    let mut command = Command::new("komac");
-    command.args(args);
-    command
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn()?;
-    let lines = Arc::new(Mutex::new(Vec::new()));
-
-    let mut readers = Vec::new();
-    for (stream, to_stderr) in [
-        (child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>), false),
-        (child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>), true),
-    ] {
-        let Some(stream) = stream else { continue };
-        let lines = Arc::clone(&lines);
-        readers.push(std::thread::spawn(move || {
-            for line in BufReader::new(stream).lines().map_while(Result::ok) {
-                if to_stderr {
-                    let _ = writeln!(std::io::stderr(), "  | {line}");
-                } else {
-                    let _ = writeln!(std::io::stdout(), "  | {line}");
-                }
-                lines.lock().unwrap().push(line);
-            }
-        }));
-    }
-    let status = child.wait()?;
-    for reader in readers {
-        let _ = reader.join();
-    }
-    let lines = Arc::try_unwrap(lines)
-        .map(|mutex| mutex.into_inner().unwrap_or_default())
-        .unwrap_or_default();
-    Ok((status.success(), status.code().unwrap_or(-1), lines))
-}
-
-/// True when komac's output points at a passing problem (network, rate
+/// True when an error message points at a passing problem (network, rate
 /// limit, server error) rather than at the manifest or the package.
 pub fn is_temporary_failure(lines: &[String]) -> bool {
-    const MARKERS: [&str; 16] = [
+    const MARKERS: [&str; 17] = [
         "rate limit",
         "secondary rate",
         "timed out",
@@ -166,6 +126,7 @@ pub fn is_temporary_failure(lines: &[String]) -> bool {
         "500 internal server error",
         "tls handshake",
         "unexpected eof",
+        "failed to connect to github",
     ];
     lines.iter().any(|line| {
         let lower = line.to_ascii_lowercase();
@@ -173,101 +134,164 @@ pub fn is_temporary_failure(lines: &[String]) -> bool {
     })
 }
 
-fn last_meaningful(lines: &[String]) -> String {
+fn clean_error(text: &str) -> String {
     static ANSI: OnceLock<Regex> = OnceLock::new();
     let ansi = ANSI.get_or_init(|| Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").expect("ansi regex"));
-    lines
-        .iter()
-        .rev()
-        .map(|line| ansi.replace_all(line, "").trim().to_string())
-        .find(|line| !line.is_empty())
-        .map(|line| line.chars().take(300).collect())
-        .unwrap_or_default()
+    ansi.replace_all(text, "")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ")
+        .chars()
+        .take(300)
+        .collect()
+}
+
+fn init_github(
+    rt: &tokio::runtime::Runtime,
+    token: Option<&str>,
+    target_repo: &str,
+) -> std::result::Result<(GitHub, SecretString, bool), String> {
+    let repo: github::Repository = target_repo
+        .parse()
+        .map_err(|e| format!("invalid target_repo {target_repo}: {e}"))?;
+    github::set_upstream(repo);
+    match token.filter(|t| !t.trim().is_empty()) {
+        Some(t) => {
+            let secret = SecretString::from(t.to_owned());
+            let client = GitHub::with_optional_token(Some(&secret))
+                .map_err(|e| format!("GitHub init failed: {e}"))?;
+            Ok((client, secret, false))
+        }
+        None => {
+            let manager = rt
+                .block_on(TokenManager::handle(None))
+                .map_err(|e| format!("GitHub token required: {e}"))?;
+            let client = GitHub::new(&manager).map_err(|e| format!("GitHub init failed: {e}"))?;
+            Ok((client, manager.into_token(), true))
+        }
+    }
 }
 
 pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Result<ApplySummary> {
     let run_id = state.start_apply_run(options.plan_label, options.dry_run)?;
     let mut summary = ApplySummary::default();
     let total = items.len();
-    let mut ran_komac = false;
-    let mut komac_runs = 0usize;
     let mut handled: Vec<usize> = Vec::new();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let mut github_client: Option<(GitHub, SecretString, bool)> = None;
 
-    for (index, item) in items.iter().enumerate() {
-        if options.limit.is_some_and(|limit| komac_runs >= limit) {
-            eprintln!("apply: limit of {} komac run(s) reached", komac_runs);
-            break;
-        }
-        let label = format!("[{}/{total}] {} {}", index + 1, item.package_id, item.version);
-        if options.only_failed
-            && state
-                .apply_result(&item.package_id, &item.version)
-                .map(|(status, _)| status != "failed")
-                .unwrap_or(true)
-        {
-            continue;
-        }
-        if !options.fresh {
-            if let Some((status, pr_url)) = state.apply_result(&item.package_id, &item.version) {
-                if status == "submitted" {
-                    summary.already_done += 1;
-                    eprintln!(
-                        "{label}: already submitted{}",
-                        pr_url.map(|url| format!(" ({url})")).unwrap_or_default()
-                    );
-                    continue;
+    if options.dry_run {
+        apply_dry_run_concurrent(
+            items,
+            total,
+            run_id,
+            state,
+            options,
+            &rt,
+            &mut github_client,
+            &mut handled,
+            &mut summary,
+        )?;
+    } else {
+        let mut ran_engine = false;
+        let mut engine_runs = 0usize;
+        for (index, item) in items.iter().enumerate() {
+            if options.limit.is_some_and(|limit| engine_runs >= limit) {
+                eprintln!("apply: limit of {} item(s) reached", engine_runs);
+                break;
+            }
+            let label = format!("[{}/{total}] {} {}", index + 1, item.package_id, item.version);
+            if should_skip_by_history(item, state, options, &label, &mut summary) {
+                continue;
+            }
+
+            handled.push(index);
+            let ready_for_network =
+                item.checks.as_ref().is_some_and(|c| c.complete()) && !item.urls.is_empty();
+            if ready_for_network && github_client.is_none() {
+                match init_github(&rt, options.token, options.target_repo) {
+                    Ok(client) => github_client = Some(client),
+                    Err(detail) => {
+                        state.set_apply_result(run_id, &item.package_id, &item.version, "failed", &detail, None)?;
+                        summary.failed += 1;
+                        break;
+                    }
                 }
             }
-        }
+            let resolved_token = github_client
+                .as_ref()
+                .map(|(_, secret, _)| secret.expose_secret())
+                .or(options.token);
+            if options.settings.pr_check && ready_for_network {
+                std::thread::sleep(Duration::from_millis(options.settings.search_delay_ms));
+            }
+            if let Err(reason) = crate::candidate::verify_before_submit(
+                item,
+                resolved_token,
+                options.settings,
+                options.target_repo,
+            ) {
+                eprintln!("{label}: skip: {reason}");
+                state.set_apply_result(run_id, &item.package_id, &item.version, "skipped", &reason, None)?;
+                summary.skipped += 1;
+                continue;
+            }
 
-        handled.push(index);
-        // Shared candidate step, last pass: checks recorded by plan, plus a
-        // fresh PR search.
-        if options.settings.pr_check {
-            std::thread::sleep(Duration::from_millis(options.settings.search_delay_ms));
-        }
-        if let Err(reason) = crate::candidate::verify_before_submit(
-            item,
-            options.token,
-            options.settings,
-            options.target_repo,
-        ) {
-            eprintln!("{label}: skip: {reason}");
-            state.set_apply_result(run_id, &item.package_id, &item.version, "skipped", &reason, None)?;
-            summary.skipped += 1;
-            continue;
-        }
+            let (github, resolved_secret, _) = github_client
+                .as_ref()
+                .expect("github client initialized once checks and URLs are validated");
+            let resolved_token = resolved_secret.expose_secret();
 
-        if ran_komac && options.pause_seconds > 0 && !options.dry_run {
-            std::thread::sleep(Duration::from_secs(options.pause_seconds));
-        }
-        eprintln!(
-            "{label}: $ komac update {} --version {} --urls ({} URL) --output <temp> --exit",
-            item.package_id,
-            item.version,
-            item.urls.len(),
-        );
-        state.set_apply_result(run_id, &item.package_id, &item.version, "running", "", None)?;
-        ran_komac = true;
-        komac_runs += 1;
-        let dir = std::env::temp_dir()
-            .join("pkgscout-apply")
-            .join(format!("{}-{}", item.package_id, item.version));
-        let _ = std::fs::remove_dir_all(&dir);
-        if let Err(error) = std::fs::create_dir_all(&dir) {
-            let detail = format!("could not create {}: {error}", dir.display());
-            state.set_apply_result(run_id, &item.package_id, &item.version, "failed", &detail, None)?;
-            summary.failed += 1;
-            continue;
-        }
-        let (status, detail, pr_url) = handle_item(item, &dir, &label, options, &mut summary);
-        let _ = std::fs::remove_dir_all(&dir);
-        state.set_apply_result(run_id, &item.package_id, &item.version, &status, &detail, pr_url.as_deref())?;
-        if detail.starts_with("could not run komac") && detail.contains("not found") {
-            // komac is missing: every later item would fail the same way.
-            break;
+            if ran_engine && options.pause_seconds > 0 {
+                std::thread::sleep(Duration::from_secs(options.pause_seconds));
+            }
+            eprintln!(
+                "{label}: generating manifests for {} {} ({} URL)",
+                item.package_id,
+                item.version,
+                item.urls.len(),
+            );
+            state.set_apply_result(run_id, &item.package_id, &item.version, "running", "", None)?;
+            ran_engine = true;
+            engine_runs += 1;
+
+            let dir = std::env::temp_dir()
+                .join("pkgscout-apply")
+                .join(format!("pkgscout-{}-{index}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            if let Err(error) = std::fs::create_dir_all(&dir) {
+                let detail = format!("could not create {}: {error}", dir.display());
+                state.set_apply_result(run_id, &item.package_id, &item.version, "failed", &detail, None)?;
+                summary.failed += 1;
+                continue;
+            }
+            let ctx = ApplyContext {
+                rt: &rt,
+                github,
+                token: resolved_token,
+                options,
+            };
+            let (status, detail, pr_url) = handle_item(&ctx, item, &dir, &label, &mut summary);
+            let _ = std::fs::remove_dir_all(&dir);
+            state.set_apply_result(
+                run_id,
+                &item.package_id,
+                &item.version,
+                &status,
+                &detail,
+                pr_url.as_deref(),
+            )?;
         }
     }
+
+    if github_client.as_ref().is_some_and(|(_, _, used_keyring)| *used_keyring) {
+        TokenManager::unset_default_store();
+    }
+
     state.finish_apply_run(run_id)?;
     for index in handled {
         let item = &items[index];
@@ -281,59 +305,337 @@ pub fn apply(items: &[PlanItem], state: &State, options: &ApplyOptions) -> Resul
     Ok(summary)
 }
 
-/// Run komac, trying again after temporary failures (network, rate limit,
-/// server errors) with a wait that doubles each time.
-fn run_retrying(args: &[String], label: &str, options: &ApplyOptions) -> (std::io::Result<(bool, i32, Vec<String>)>, u32) {
-    let mut outcome = run_komac(args);
+fn should_skip_by_history(
+    item: &PlanItem,
+    state: &State,
+    options: &ApplyOptions,
+    label: &str,
+    summary: &mut ApplySummary,
+) -> bool {
+    if options.only_failed
+        && state
+            .apply_result(&item.package_id, &item.version)
+            .map(|(status, _)| status != "failed")
+            .unwrap_or(true)
+    {
+        return true;
+    }
+    if !options.fresh
+        && let Some((status, pr_url)) = state.apply_result(&item.package_id, &item.version)
+        && status == "submitted"
+    {
+        summary.already_done += 1;
+        eprintln!(
+            "{label}: already submitted{}",
+            pr_url.map(|url| format!(" ({url})")).unwrap_or_default()
+        );
+        return true;
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_dry_run_concurrent(
+    items: &[PlanItem],
+    total: usize,
+    run_id: i64,
+    state: &State,
+    options: &ApplyOptions,
+    rt: &tokio::runtime::Runtime,
+    github_client: &mut Option<(GitHub, SecretString, bool)>,
+    handled: &mut Vec<usize>,
+    summary: &mut ApplySummary,
+) -> Result<()> {
+    let mut eligible: Vec<usize> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let label = format!("[{}/{total}] {} {}", index + 1, item.package_id, item.version);
+        if should_skip_by_history(item, state, options, &label, summary) {
+            continue;
+        }
+        let local_ready =
+            item.checks.as_ref().is_some_and(|c| c.complete()) && !item.urls.is_empty();
+        if !local_ready {
+            handled.push(index);
+            let reason = crate::candidate::verify_before_submit(
+                item,
+                options.token,
+                options.settings,
+                options.target_repo,
+            )
+            .err()
+            .unwrap_or_else(|| "checks incomplete".into());
+            eprintln!("{label}: skip: {reason}");
+            state.set_apply_result(run_id, &item.package_id, &item.version, "skipped", &reason, None)?;
+            summary.skipped += 1;
+            continue;
+        }
+        eligible.push(index);
+    }
+
+    if eligible.is_empty() {
+        return Ok(());
+    }
+
+    if github_client.is_none() {
+        match init_github(rt, options.token, options.target_repo) {
+            Ok(client) => *github_client = Some(client),
+            Err(detail) => {
+                let first = &items[eligible[0]];
+                handled.push(eligible[0]);
+                state.set_apply_result(run_id, &first.package_id, &first.version, "failed", &detail, None)?;
+                summary.failed += 1;
+                return Ok(());
+            }
+        }
+    }
+    let (github, resolved_secret, _) = github_client
+        .as_ref()
+        .expect("github client initialized for eligible dry-run items");
+    let resolved_token = resolved_secret.expose_secret();
+    let concurrency = options.settings.parallel.clamp(1, 4);
+    let pacer = crate::candidate::Pacer::default();
+    let mut engine_runs = 0usize;
+    let mut cursor = 0usize;
+
+    while cursor < eligible.len() {
+        if options.limit.is_some_and(|limit| engine_runs >= limit) {
+            eprintln!("apply: limit of {} item(s) reached", engine_runs);
+            break;
+        }
+        let wave_cap = match options.limit {
+            Some(limit) => (limit - engine_runs).min(concurrency),
+            None => concurrency,
+        };
+        let end = (cursor + wave_cap).min(eligible.len());
+        let wave = &eligible[cursor..end];
+        cursor = end;
+
+        for &index in wave {
+            handled.push(index);
+            let item = &items[index];
+            state.set_apply_result(run_id, &item.package_id, &item.version, "running", "", None)?;
+        }
+
+        let pacer_ref = &pacer;
+        let outcomes: Vec<(usize, bool, String, String)> = rt.block_on(async {
+            stream::iter(wave.iter().copied())
+                .map(|index| async move {
+                    let item = &items[index];
+                    let label = format!("[{}/{total}] {} {}", index + 1, item.package_id, item.version);
+                    let verify_res = tokio::task::block_in_place(|| {
+                        if options.settings.pr_check {
+                            pacer_ref.search(Duration::from_millis(options.settings.search_delay_ms));
+                        }
+                        crate::candidate::verify_before_submit(
+                            item,
+                            Some(resolved_token),
+                            options.settings,
+                            options.target_repo,
+                        )
+                    });
+                    if let Err(reason) = verify_res {
+                        eprintln!("{label}: skip: {reason}");
+                        return (index, false, "skipped".to_string(), reason);
+                    }
+
+                    eprintln!(
+                        "{label}: generating manifests for {} {} ({} URL)",
+                        item.package_id,
+                        item.version,
+                        item.urls.len(),
+                    );
+                    let dir = std::env::temp_dir()
+                        .join("pkgscout-apply")
+                        .join(format!("pkgscout-{}-{index}", std::process::id()));
+                    let _ = std::fs::remove_dir_all(&dir);
+                    if let Err(error) = std::fs::create_dir_all(&dir) {
+                        let detail = format!("could not create {}: {error}", dir.display());
+                        return (index, true, "failed".to_string(), detail);
+                    }
+                    let (status, detail) =
+                        dry_run_single_async(github, item, &dir, &label, options).await;
+                    let _ = std::fs::remove_dir_all(&dir);
+                    (index, true, status, detail)
+                })
+                .buffer_unordered(concurrency)
+                .collect()
+                .await
+        });
+
+        for (index, ran, status, detail) in outcomes {
+            if ran {
+                engine_runs += 1;
+            }
+            match status.as_str() {
+                "dry-run" => summary.dry_run += 1,
+                "review" => summary.review += 1,
+                "skipped" => summary.skipped += 1,
+                _ => summary.failed += 1,
+            }
+            let item = &items[index];
+            state.set_apply_result(run_id, &item.package_id, &item.version, &status, &detail, None)?;
+        }
+    }
+    Ok(())
+}
+
+async fn dry_run_single_async(
+    github: &GitHub,
+    item: &PlanItem,
+    dir: &std::path::Path,
+    label: &str,
+    options: &ApplyOptions<'_>,
+) -> (String, String) {
+    let mut update = match UpdateVersion::for_apply(
+        &item.package_id,
+        &item.version,
+        &item.urls,
+        item.release_notes_url.as_deref(),
+        dir.to_path_buf(),
+    ) {
+        Ok(update) => update,
+        Err(err) => {
+            let detail = format!("invalid update item: {}", clean_error(&err.to_string()));
+            eprintln!("{label}: failed ({detail})");
+            return ("failed".into(), detail);
+        }
+    };
+
+    let mut outcome = update.prepare(github).await.map_err(|e| format!("{e:#}"));
     let mut tries = 1u32;
-    while let Ok((false, _, lines)) = &outcome {
-        if tries > options.retries || !is_temporary_failure(lines) {
+    while let Err(err) = &outcome {
+        let lines = vec![err.clone()];
+        if tries > options.retries || !is_temporary_failure(&lines) {
             break;
         }
         let wait = options.retry_wait_seconds.saturating_mul(1 << (tries - 1).min(6));
-        eprintln!("{label}: temporary failure, trying again in {wait}s ({tries}/{})", options.retries);
+        eprintln!(
+            "{label}: temporary failure, trying again in {wait}s ({tries}/{})",
+            options.retries
+        );
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        tries += 1;
+        outcome = update.prepare(github).await.map_err(|e| format!("{e:#}"));
+    }
+
+    if let Err(err) = outcome {
+        let detail = format_failure(err, tries);
+        eprintln!("{label}: failed ({detail})");
+        return ("failed".into(), detail);
+    }
+
+    let Some(generated) = crate::shape::find_installer_manifest(dir) else {
+        return ("failed".into(), "generated no installer manifest".into());
+    };
+
+    let shape_note = match crate::shape::newest_installer_manifest(options.repo_root, &item.package_id) {
+        Some(current) => match crate::shape::check(&current, &generated) {
+            Ok(Some(why)) => {
+                eprintln!("{label}: held: {why}");
+                return ("review".into(), why);
+            }
+            Ok(None) => "same installer types, architectures and scopes",
+            Err(error) => {
+                eprintln!("{label}: shape not checked: {error}");
+                "shape not checked (manifest unreadable)"
+            }
+        },
+        None => "shape not checked (current manifest not in the winget-pkgs clone)",
+    };
+
+    ("dry-run".into(), format!("generated the manifests; {shape_note}"))
+}
+
+fn run_retrying<T, F>(mut op: F, label: &str, options: &ApplyOptions) -> (std::result::Result<T, String>, u32)
+where
+    F: FnMut() -> std::result::Result<T, String>,
+{
+    let mut outcome = op();
+    let mut tries = 1u32;
+    while let Err(err) = &outcome {
+        let lines = vec![err.clone()];
+        if tries > options.retries || !is_temporary_failure(&lines) {
+            break;
+        }
+        let wait = options.retry_wait_seconds.saturating_mul(1 << (tries - 1).min(6));
+        eprintln!(
+            "{label}: temporary failure, trying again in {wait}s ({tries}/{})",
+            options.retries
+        );
         std::thread::sleep(Duration::from_secs(wait));
         tries += 1;
-        outcome = run_komac(args);
+        outcome = op();
     }
     (outcome, tries)
 }
 
-/// The failure detail for a komac run that did not succeed.
-fn failure(outcome: std::io::Result<(bool, i32, Vec<String>)>, tries: u32) -> String {
-    match outcome {
-        Ok((_, code, lines)) => {
-            let kind = if is_temporary_failure(&lines) {
-                format!("temporary, gave up after {tries} tries; ")
-            } else {
-                String::new()
-            };
-            format!("{kind}exit {code}: {}", last_meaningful(&lines))
-        }
-        Err(error) => format!("could not run komac: {error}"),
-    }
+fn format_failure(err: String, tries: u32) -> String {
+    let lines = vec![err.clone()];
+    let kind = if is_temporary_failure(&lines) {
+        format!("temporary, gave up after {tries} tries; ")
+    } else {
+        String::new()
+    };
+    format!("{kind}{}", clean_error(&err))
 }
 
-/// Generate, check the installer shape, then submit (unless dry run) and
-/// close superseded PRs. Returns (status, detail, PR URL).
+struct ApplyContext<'a> {
+    rt: &'a tokio::runtime::Runtime,
+    github: &'a GitHub,
+    token: &'a str,
+    options: &'a ApplyOptions<'a>,
+}
+
+/// Generate manifests in-process, check the installer shape, then submit
+/// (unless dry run) and close superseded PRs. Returns (status, detail, PR URL).
 fn handle_item(
+    ctx: &ApplyContext<'_>,
     item: &PlanItem,
     dir: &std::path::Path,
     label: &str,
-    options: &ApplyOptions,
     summary: &mut ApplySummary,
 ) -> (String, String, Option<String>) {
-    let (outcome, tries) = run_retrying(&generate_args(item, dir), label, options);
-    if !matches!(outcome, Ok((true, _, _))) {
-        let detail = failure(outcome, tries);
-        eprintln!("{label}: failed ({detail})");
-        summary.failed += 1;
-        return ("failed".into(), detail, None);
-    }
+    let options = ctx.options;
+    let mut update = match UpdateVersion::for_apply(
+        &item.package_id,
+        &item.version,
+        &item.urls,
+        item.release_notes_url.as_deref(),
+        dir.to_path_buf(),
+    ) {
+        Ok(update) => update,
+        Err(err) => {
+            let detail = format!("invalid update item: {}", clean_error(&err.to_string()));
+            eprintln!("{label}: failed ({detail})");
+            summary.failed += 1;
+            return ("failed".into(), detail, None);
+        }
+    };
+
+    let (prep_outcome, tries) = run_retrying(
+        || {
+            ctx.rt
+                .block_on(update.prepare(ctx.github))
+                .map_err(|e| format!("{e:#}"))
+        },
+        label,
+        options,
+    );
+    let prepared: PreparedUpdate = match prep_outcome {
+        Ok(prepared) => prepared,
+        Err(err) => {
+            let detail = format_failure(err, tries);
+            eprintln!("{label}: failed ({detail})");
+            summary.failed += 1;
+            return ("failed".into(), detail, None);
+        }
+    };
+
     let Some(generated) = crate::shape::find_installer_manifest(dir) else {
         summary.failed += 1;
-        return ("failed".into(), "komac wrote no installer manifest".into(), None);
+        return ("failed".into(), "generated no installer manifest".into(), None);
     };
+
     let shape_note = match crate::shape::newest_installer_manifest(options.repo_root, &item.package_id) {
         Some(current) => match crate::shape::check(&current, &generated) {
             Ok(Some(why)) => {
@@ -349,50 +651,63 @@ fn handle_item(
         },
         None => "shape not checked (current manifest not in the winget-pkgs clone)",
     };
+
     if options.dry_run {
         summary.dry_run += 1;
-        return ("dry-run".into(), format!("komac generated the manifests; {shape_note}"), None);
+        return ("dry-run".into(), format!("generated the manifests; {shape_note}"), None);
     }
-    let folder = generated.parent().unwrap_or(dir).to_string_lossy().to_string();
-    let submit = vec!["submit".to_string(), folder, "--yes".to_string()];
-    let (outcome, tries) = run_retrying(&submit, label, options);
-    let lines = match outcome {
-        Ok((true, _, lines)) => lines,
-        other => {
-            let detail = failure(other, tries);
+
+    let (submit_outcome, tries) = run_retrying(
+        || {
+            ctx.rt
+                .block_on(update.submit_prepared(ctx.github, &prepared))
+                .map_err(|e| format!("{e:#}"))
+        },
+        label,
+        options,
+    );
+    let pr_url = match submit_outcome {
+        Ok(url) => url,
+        Err(err) => {
+            let detail = format_failure(err, tries);
             eprintln!("{label}: submit failed ({detail})");
             summary.failed += 1;
             return ("failed".into(), detail, None);
         }
     };
+
     summary.submitted += 1;
-    let pr_url = find_pr_url(&lines, options.target_repo);
     let mut detail = format!("submitted; {shape_note}");
-    if let Some(url) = &pr_url {
-        eprintln!("{label}: submitted {url}");
-        if let (true, Some(login), Some(token)) = (options.close_superseded, options.my_login, options.token) {
-            match crate::prcheck::close_superseded(options.target_repo, &item.package_id, &item.version, url, login, token) {
-                Ok(closed) if !closed.is_empty() => {
-                    eprintln!("{label}: closed older PRs: {}", closed.join(" "));
-                    detail.push_str(&format!("; closed older PRs {}", closed.join(" ")));
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    eprintln!("{label}: could not close older PRs: {error}");
-                    detail.push_str(&format!("; older PRs not closed ({error})"));
-                }
+    eprintln!("{label}: submitted {pr_url}");
+    if let (true, Some(login)) = (options.close_superseded, options.my_login) {
+        match crate::prcheck::close_superseded(
+            options.target_repo,
+            &item.package_id,
+            &item.version,
+            &pr_url,
+            login,
+            ctx.token,
+        ) {
+            Ok(closed) if !closed.is_empty() => {
+                eprintln!("{label}: closed older PRs: {}", closed.join(" "));
+                detail.push_str(&format!("; closed older PRs {}", closed.join(" ")));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                eprintln!("{label}: could not close older PRs: {error}");
+                detail.push_str(&format!("; older PRs not closed ({error})"));
             }
         }
     }
-    ("submitted".into(), detail, pr_url)
+    ("submitted".into(), detail, Some(pr_url))
 }
 
 /// Write this run's results as CSV (package, version, status, detail).
 pub fn write_report(summary: &ApplySummary, path: &std::path::Path) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
     }
     let mut writer = csv::Writer::from_path(path)?;
     writer.write_record(["package_id", "version", "status", "detail"])?;
@@ -466,18 +781,18 @@ pub fn fetch_pr_status(pr_url: &str, token: Option<&str>) -> anyhow::Result<PrSt
         .collect();
     // Latest review per reviewer: still asking for changes?
     let mut changes_requested = false;
-    if state == "open" {
-        if let Ok(reviews) = github_get(&format!("{api}/reviews?per_page=100"), token) {
-            let mut latest: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-            for review in reviews.as_array().into_iter().flatten() {
-                let who = review.pointer("/user/login").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let what = review.get("state").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                if what != "COMMENTED" {
-                    latest.insert(who, what);
-                }
+    if state == "open"
+        && let Ok(reviews) = github_get(&format!("{api}/reviews?per_page=100"), token)
+    {
+        let mut latest: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        for review in reviews.as_array().into_iter().flatten() {
+            let who = review.pointer("/user/login").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let what = review.get("state").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if what != "COMMENTED" {
+                latest.insert(who, what);
             }
-            changes_requested = latest.values().any(|state| state == "CHANGES_REQUESTED");
         }
+        changes_requested = latest.values().any(|state| state == "CHANGES_REQUESTED");
     }
     Ok(PrStatus {
         state: summarize_pr(&state, merged, &labels, changes_requested),
@@ -486,16 +801,28 @@ pub fn fetch_pr_status(pr_url: &str, token: Option<&str>) -> anyhow::Result<PrSt
 }
 
 /// `apply --status`: refresh every recorded PR and print what needs you.
-pub fn refresh_status(state: &State, token: Option<&str>) -> Result<()> {
+pub fn refresh_status(state: &State, token: Option<&str>, json: bool) -> Result<()> {
     let prs = state.submitted_prs()?;
     if prs.is_empty() {
-        println!("apply --status: no submitted PRs recorded yet");
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "total": 0,
+                    "counts": {},
+                    "merge_rate_percent": null,
+                    "problem_labels": {},
+                    "attention": [],
+                }))?
+            );
+        } else {
+            println!("apply --status: no submitted PRs recorded yet");
+        }
         return Ok(());
     }
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     let mut attention: Vec<String> = Vec::new();
-    // Labels on PRs that did not go through: which winget-pkgs checks the
-    // tool's commands fail most.
+    let mut attention_json: Vec<serde_json::Value> = Vec::new();
     let mut problem_labels: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for (package_id, version, url) in &prs {
         match fetch_pr_status(url, token) {
@@ -508,26 +835,59 @@ pub fn refresh_status(state: &State, token: Option<&str>) -> Result<()> {
                         *problem_labels.entry(label.clone()).or_default() += 1;
                     }
                     attention.push(format!("  {:<18} {package_id} {version} {url} [{labels}]", status.state));
+                    attention_json.push(serde_json::json!({
+                        "package_id": package_id,
+                        "version": version,
+                        "url": url,
+                        "state": status.state,
+                        "labels": status.labels,
+                    }));
                 }
             }
             Err(error) => {
                 *counts.entry("unknown".into()).or_default() += 1;
                 attention.push(format!("  {:<18} {package_id} {version} {url} ({error})", "unknown"));
+                attention_json.push(serde_json::json!({
+                    "package_id": package_id,
+                    "version": version,
+                    "url": url,
+                    "state": "unknown",
+                    "error": error.to_string(),
+                }));
             }
         }
         std::thread::sleep(Duration::from_millis(300));
     }
+    let merged = counts.get("merged").copied().unwrap_or(0);
+    let closed = counts.get("closed").copied().unwrap_or(0);
+    let merge_rate = if merged + closed > 0 {
+        Some(100.0 * merged as f64 / (merged + closed) as f64)
+    } else {
+        None
+    };
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "total": prs.len(),
+                "counts": counts,
+                "merge_rate_percent": merge_rate,
+                "problem_labels": problem_labels,
+                "attention": attention_json,
+            }))?
+        );
+        return Ok(());
+    }
+
     println!("apply --status: {} PR(s)", prs.len());
     for (status, count) in &counts {
         println!("  {status:<18} {count}");
     }
-    let merged = counts.get("merged").copied().unwrap_or(0);
-    let closed = counts.get("closed").copied().unwrap_or(0);
-    if merged + closed > 0 {
+    if let Some(rate) = merge_rate {
         println!(
-            "merge rate: {merged} of {} finished PRs ({:.0}%)",
+            "merge rate: {merged} of {} finished PRs ({rate:.0}%)",
             merged + closed,
-            100.0 * merged as f64 / (merged + closed) as f64
         );
     }
     if !problem_labels.is_empty() {
@@ -573,7 +933,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_pr_link_in_komac_output() {
+    fn finds_pr_link_in_output() {
         let lines = vec![
             "Downloading...".to_string(),
             "Pull request created: microsoft/winget-pkgs#512345".to_string(),
@@ -608,17 +968,20 @@ mod tests {
 
     #[test]
     fn failure_text_has_no_colour_codes() {
-        let lines = vec!["0: \x1b[91mInno Setup version 7.1.1 is newer\x1b[0m".to_string(), "  ".to_string()];
-        assert_eq!(last_meaningful(&lines), "0: Inno Setup version 7.1.1 is newer");
+        let lines = "0: \x1b[91mInno Setup version 7.1.1 is newer\x1b[0m\n  ";
+        assert_eq!(clean_error(lines), "0: Inno Setup version 7.1.1 is newer");
     }
 
     #[test]
-    fn komac_writes_manifests_and_exits() {
-        let args = generate_args(&item("A.Pkg", None), std::path::Path::new("out"));
-        let joined = args.join(" ");
-        assert!(joined.starts_with("update A.Pkg --version 1.1 --urls "), "{joined}");
-        assert!(joined.ends_with("--skip-pr-check --output out --exit"), "{joined}");
-        assert!(!args.iter().any(|arg| arg == "--submit"));
+    fn builds_in_process_update_request() {
+        let update = UpdateVersion::for_apply(
+            "A.Pkg",
+            "1.1",
+            &["https://e.com/a.exe".to_string()],
+            None,
+            std::path::PathBuf::from("out"),
+        );
+        assert!(update.is_ok());
     }
 
     #[test]
@@ -658,5 +1021,28 @@ mod tests {
         assert_eq!(state.apply_result("B.Pkg", "1.1").unwrap().0, "submitted");
         drop(state);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exit_code_distinguishes_clean_review_and_failure() {
+        let clean = ApplySummary {
+            dry_run: 2,
+            ..Default::default()
+        };
+        assert_eq!(clean.exit_code(), 0);
+
+        let review = ApplySummary {
+            dry_run: 1,
+            review: 1,
+            ..Default::default()
+        };
+        assert_eq!(review.exit_code(), 2);
+
+        let failed = ApplySummary {
+            review: 1,
+            failed: 1,
+            ..Default::default()
+        };
+        assert_eq!(failed.exit_code(), 1);
     }
 }

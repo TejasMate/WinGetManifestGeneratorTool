@@ -7,7 +7,7 @@
 //!
 //! - **dead**: every failure in the stretch was definite (HTTP 404 or 410,
 //!   or the domain no longer resolves). Versions whose installer URLs are
-//!   all dead get a `komac remove` command.
+//!   all dead get a `pkgscout remove` command.
 //! - **failing**: it failed the whole stretch, but at least once for a
 //!   reason that is not proof (timeout, 5xx, 403, refused connection).
 //!   Listed for a look, no command.
@@ -38,10 +38,8 @@ fn from_error(error: crate::http::Error) -> Health {
     match error {
         crate::http::Error::Status(code @ (404 | 410), _) => Health::Dead(format!("HTTP {code}")),
         crate::http::Error::Status(code, _) => Health::Unsure(format!("HTTP {code}")),
-        crate::http::Error::Transport(ureq::Error::HostNotFound) => {
-            Health::Dead("domain does not resolve".into())
-        }
-        crate::http::Error::Transport(error) => Health::Unsure(error.to_string().chars().take(160).collect()),
+        other if other.is_host_not_found() => Health::Dead("domain does not resolve".into()),
+        other => Health::Unsure(other.to_string().chars().take(160).collect()),
     }
 }
 
@@ -370,19 +368,278 @@ pub fn date(epoch: f64) -> String {
         .unwrap_or_default()
 }
 
-/// `komac remove` for one dead version (you run it yourself).
-pub fn remove_command(row: &VersionRow) -> String {
-    let reason = format!(
+pub fn removal_reason(row: &VersionRow) -> String {
+    format!(
         "All installer URLs fail since {} ({})",
         date(row.since),
         row.errors.join(", ")
-    );
+    )
+}
+
+/// `pkgscout remove` for one dead version (you run it yourself).
+pub fn remove_command(row: &VersionRow) -> String {
+    let reason = removal_reason(row);
     format!(
-        "komac remove {} --version {} --reason \"{}\" --submit",
+        "pkgscout remove {} --version {} --reason \"{}\" --submit",
         row.package_id,
         row.version,
         reason.replace('"', "'")
     )
+}
+
+#[derive(Debug, Default, serde::Serialize)]
+pub struct RemovalApplySummary {
+    pub submitted: usize,
+    pub dry_run: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub already_done: usize,
+    pub results: Vec<RemovalResultItem>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RemovalResultItem {
+    pub package_id: String,
+    pub version: String,
+    pub status: String,
+    pub detail: String,
+    pub pr_url: Option<String>,
+}
+
+pub struct RemovalApplyOptions<'a> {
+    pub submit: bool,
+    pub limit: Option<usize>,
+    pub token: Option<&'a str>,
+    pub target_repo: &'a str,
+    pub pause_seconds: u64,
+    pub search_delay_ms: u64,
+}
+
+/// Execute dead-version removals in-process via `RemoveVersion` (dry run unless `submit` is true),
+/// checking GitHub for existing removal PRs and recording every outcome in SQLite.
+pub fn apply_removals(
+    rows: &[VersionRow],
+    state: &State,
+    options: &RemovalApplyOptions<'_>,
+) -> anyhow::Result<RemovalApplySummary> {
+    use crate::engine::{
+        commands::remove_version::RemoveVersion,
+        github::{self, client::GitHub},
+        token::TokenManager,
+    };
+    use secrecy::{ExposeSecret, SecretString};
+
+    let RemovalApplyOptions {
+        submit,
+        limit,
+        token,
+        target_repo,
+        pause_seconds,
+        search_delay_ms,
+    } = *options;
+
+    let mut summary = RemovalApplySummary::default();
+    let dead_rows: Vec<&VersionRow> = rows.iter().filter(|row| row.verdict == "dead").collect();
+    if dead_rows.is_empty() {
+        return Ok(summary);
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+
+    let mut github_client: Option<(GitHub, SecretString, bool)> = None;
+    let mut handled_count = 0usize;
+    let total = dead_rows.len();
+
+    for (idx, row) in dead_rows.iter().enumerate() {
+        if limit.is_some_and(|cap| handled_count >= cap) {
+            eprintln!("dead-urls --apply: limit of {handled_count} item(s) reached");
+            break;
+        }
+        let label = format!("[{}/{total}] {} {}", idx + 1, row.package_id, row.version);
+        if let Some((status, pr_url)) = state.removal_result(&row.package_id, &row.version)
+            && status == "submitted"
+        {
+            summary.already_done += 1;
+            eprintln!(
+                "{label}: removal already submitted{}",
+                pr_url.map(|u| format!(" ({u})")).unwrap_or_default()
+            );
+            continue;
+        }
+
+        if github_client.is_none() {
+            let repo: github::Repository = target_repo
+                .parse()
+                .map_err(|e| anyhow::anyhow!("invalid target_repo {target_repo}: {e}"))?;
+            github::set_upstream(repo);
+            let initialized = match token.filter(|t| !t.trim().is_empty()) {
+                Some(t) => {
+                    let secret = SecretString::from(t.to_owned());
+                    let client = GitHub::with_optional_token(Some(&secret))
+                        .map_err(|e| anyhow::anyhow!("GitHub init failed: {e}"))?;
+                    (client, secret, false)
+                }
+                None => {
+                    let manager = rt
+                        .block_on(TokenManager::handle(None))
+                        .map_err(|e| anyhow::anyhow!("GitHub token required: {e}"))?;
+                    let client = GitHub::new(&manager)
+                        .map_err(|e| anyhow::anyhow!("GitHub init failed: {e}"))?;
+                    (client, manager.into_token(), true)
+                }
+            };
+            github_client = Some(initialized);
+        }
+
+        let (github, secret, _) = github_client.as_ref().unwrap();
+        let resolved_token = secret.expose_secret();
+
+        if search_delay_ms > 0 && idx > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(search_delay_ms));
+        }
+
+        // Duplicate removal PR check before acting
+        match crate::prcheck::package_prs(target_repo, &row.package_id, Some(resolved_token)) {
+            Ok(hits) => {
+                if let Some(hit) = hits.iter().find(|hit| {
+                    (hit.status() == "open" || hit.status() == "merged")
+                        && crate::prcheck::is_removal_pr(&hit.title, &row.package_id, &row.version)
+                }) {
+                    let detail = format!("{} removal PR already exists: {}", hit.status(), hit.url);
+                    eprintln!("{label}: skip: {detail}");
+                    state.set_removal_result(&row.package_id, &row.version, "skipped", &detail, Some(&hit.url))?;
+                    summary.skipped += 1;
+                    summary.results.push(RemovalResultItem {
+                        package_id: row.package_id.clone(),
+                        version: row.version.clone(),
+                        status: "skipped".into(),
+                        detail,
+                        pr_url: Some(hit.url.clone()),
+                    });
+                    continue;
+                }
+            }
+            Err(err) => {
+                let detail = format!("PR check failed: {err}");
+                eprintln!("{label}: failed ({detail})");
+                state.set_removal_result(&row.package_id, &row.version, "failed", &detail, None)?;
+                summary.failed += 1;
+                summary.results.push(RemovalResultItem {
+                    package_id: row.package_id.clone(),
+                    version: row.version.clone(),
+                    status: "failed".into(),
+                    detail,
+                    pr_url: None,
+                });
+                continue;
+            }
+        }
+
+        let reason = removal_reason(row);
+        let remover = match RemoveVersion::for_apply(&row.package_id, &row.version, reason.clone()) {
+            Ok(r) => r,
+            Err(err) => {
+                let detail = format!("invalid package/version: {err}");
+                state.set_removal_result(&row.package_id, &row.version, "failed", &detail, None)?;
+                summary.failed += 1;
+                summary.results.push(RemovalResultItem {
+                    package_id: row.package_id.clone(),
+                    version: row.version.clone(),
+                    status: "failed".into(),
+                    detail,
+                    pr_url: None,
+                });
+                continue;
+            }
+        };
+
+        handled_count += 1;
+
+        if !submit {
+            match rt.block_on(remover.verify_exists(github)) {
+                Ok(true) => {
+                    let detail = format!("verified upstream; ready to remove ({})", remover.reason().unwrap_or(&reason));
+                    eprintln!("{label}: dry-run ({detail})");
+                    state.set_removal_result(&row.package_id, &row.version, "dry-run", &detail, None)?;
+                    summary.dry_run += 1;
+                    summary.results.push(RemovalResultItem {
+                        package_id: row.package_id.clone(),
+                        version: row.version.clone(),
+                        status: "dry-run".into(),
+                        detail,
+                        pr_url: None,
+                    });
+                }
+                Ok(false) => {
+                    let detail = "version no longer exists upstream".to_string();
+                    eprintln!("{label}: skip: {detail}");
+                    state.set_removal_result(&row.package_id, &row.version, "skipped", &detail, None)?;
+                    summary.skipped += 1;
+                    summary.results.push(RemovalResultItem {
+                        package_id: row.package_id.clone(),
+                        version: row.version.clone(),
+                        status: "skipped".into(),
+                        detail,
+                        pr_url: None,
+                    });
+                }
+                Err(err) => {
+                    let detail = format!("upstream check failed: {err:#}");
+                    eprintln!("{label}: failed ({detail})");
+                    state.set_removal_result(&row.package_id, &row.version, "failed", &detail, None)?;
+                    summary.failed += 1;
+                    summary.results.push(RemovalResultItem {
+                        package_id: row.package_id.clone(),
+                        version: row.version.clone(),
+                        status: "failed".into(),
+                        detail,
+                        pr_url: None,
+                    });
+                }
+            }
+            continue;
+        }
+
+        if handled_count > 1 && pause_seconds > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(pause_seconds));
+        }
+
+        match rt.block_on(remover.submit_removal(github, &reason)) {
+            Ok(pr_url) => {
+                eprintln!("{label}: submitted removal PR {pr_url}");
+                state.set_removal_result(&row.package_id, &row.version, "submitted", &reason, Some(&pr_url))?;
+                summary.submitted += 1;
+                summary.results.push(RemovalResultItem {
+                    package_id: row.package_id.clone(),
+                    version: row.version.clone(),
+                    status: "submitted".into(),
+                    detail: reason,
+                    pr_url: Some(pr_url),
+                });
+            }
+            Err(err) => {
+                let detail = format!("{err:#}");
+                eprintln!("{label}: removal failed ({detail})");
+                state.set_removal_result(&row.package_id, &row.version, "failed", &detail, None)?;
+                summary.failed += 1;
+                summary.results.push(RemovalResultItem {
+                    package_id: row.package_id.clone(),
+                    version: row.version.clone(),
+                    status: "failed".into(),
+                    detail,
+                    pr_url: None,
+                });
+            }
+        }
+    }
+
+    if github_client.as_ref().is_some_and(|(_, _, used_keyring)| *used_keyring) {
+        TokenManager::unset_default_store();
+    }
+
+    Ok(summary)
 }
 
 #[cfg(test)]
@@ -473,6 +730,6 @@ mod tests {
             .collect();
         // Baz 1.0 still has a working URL, so it stays.
         assert_eq!(names, vec!["Bar.App 1.0 false", "Foo.App 1.0 true", "Foo.App 2.0 true"]);
-        assert!(remove_command(&rows[1]).starts_with("komac remove Foo.App --version 1.0 --reason \"All installer URLs fail since"));
+        assert!(remove_command(&rows[1]).starts_with("pkgscout remove Foo.App --version 1.0 --reason \"All installer URLs fail since"));
     }
 }

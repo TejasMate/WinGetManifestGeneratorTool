@@ -7,7 +7,7 @@
 //! `Reason` says why it stopped there.
 //!
 //! No network: everything comes from the database written by the last
-//! `index`/`sweep` run and from `komac_plan.json` / `komac_skipped.csv`.
+//! `index`/`sweep` run and from `plan.json` / `skipped.csv`.
 
 use crate::index::PackageRef;
 use crate::state::State;
@@ -48,18 +48,18 @@ pub const HEADER: [&str; 25] = [
 /// Plan results by lower-case package id: (status, detail).
 pub fn load_plan_results(plan_dir: &Path) -> HashMap<String, (String, String)> {
     let mut results = HashMap::new();
-    if let Ok(text) = std::fs::read_to_string(plan_dir.join("komac_plan.json")) {
-        if let Ok(items) = serde_json::from_str::<Vec<crate::komac::PlanItem>>(&text) {
-            for item in items {
-                let detail = match &item.checks {
-                    Some(checks) => format!("{} -> {} assets {}", item.tag, item.version, checks.assets),
-                    None => format!("{} -> {} (unchecked, no --urls)", item.tag, item.version),
-                };
-                results.insert(item.package_id.to_ascii_lowercase(), ("planned".to_string(), detail));
-            }
+    if let Ok(text) = std::fs::read_to_string(plan_dir.join("plan.json"))
+        && let Ok(items) = serde_json::from_str::<Vec<crate::planner::PlanItem>>(&text)
+    {
+        for item in items {
+            let detail = match &item.checks {
+                Some(checks) => format!("{} -> {} assets {}", item.tag, item.version, checks.assets),
+                None => format!("{} -> {} (unchecked, no --urls)", item.tag, item.version),
+            };
+            results.insert(item.package_id.to_ascii_lowercase(), ("planned".to_string(), detail));
         }
     }
-    if let Ok(mut reader) = csv::Reader::from_path(plan_dir.join("komac_skipped.csv")) {
+    if let Ok(mut reader) = csv::Reader::from_path(plan_dir.join("skipped.csv")) {
         for row in reader.records().flatten() {
             let package_id = row.get(0).unwrap_or_default().to_ascii_lowercase();
             let reason = row.get(3).unwrap_or_default().to_string();
@@ -104,10 +104,10 @@ pub fn write(
         }
     }
 
-    if let Some(parent) = output.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = output.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
     }
     let mut writer = csv::Writer::from_path(output)?;
     writer.write_record(HEADER)?;
@@ -244,7 +244,7 @@ pub fn write(
         if stage == "behind" && !plan_status.is_empty() {
             if plan_status == "planned" {
                 stage = "planned";
-                reason = "ready for komac".to_string();
+                reason = "ready for apply".to_string();
             } else if plan_status == "deferred" {
                 stage = "deferred";
                 reason = "behind upstream; not checked yet (per-run limit), a later run checks it".to_string();

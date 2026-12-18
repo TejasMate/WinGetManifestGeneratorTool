@@ -121,6 +121,15 @@ CREATE TABLE IF NOT EXISTS file_cache (
     mtime_nanos INTEGER,
     entries     TEXT
 );
+CREATE TABLE IF NOT EXISTS removal_results (
+    package_id TEXT,
+    version    TEXT,
+    status     TEXT,
+    detail     TEXT,
+    pr_url     TEXT,
+    updated_at TEXT,
+    PRIMARY KEY (package_id, version)
+);
 ";
 
 /// Bump when installer parsing changes; stale cached entries are dropped.
@@ -608,18 +617,17 @@ impl State {
         let mut map = HashMap::new();
         if let Ok(mut statement) =
             self.connection.prepare("SELECT path, size, mtime_nanos, entries FROM file_cache")
-        {
-            if let Ok(rows) = statement.query_map([], |row| {
+            && let Ok(rows) = statement.query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, i64>(1)?,
                     row.get::<_, i64>(2)?,
                     row.get::<_, String>(3)?,
                 ))
-            }) {
-                for row in rows.flatten() {
-                    map.insert(row.0.clone(), (row.1, row.2, row.3));
-                }
+            })
+        {
+            for row in rows.flatten() {
+                map.insert(row.0.clone(), (row.1, row.2, row.3));
             }
         }
         map
@@ -685,14 +693,14 @@ impl State {
     /// Every stored tag list, by repository (lower case).
     pub fn all_tags(&self) -> HashMap<String, Vec<String>> {
         let mut map = HashMap::new();
-        if let Ok(mut statement) = self.connection.prepare("SELECT repo, tags FROM all_tags") {
-            if let Ok(rows) = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))) {
-                for (repo, text) in rows.flatten() {
-                    if let Ok(tags) = serde_json::from_str::<Vec<String>>(&text) {
-                        if !tags.is_empty() {
-                            map.insert(repo, tags);
-                        }
-                    }
+        if let Ok(mut statement) = self.connection.prepare("SELECT repo, tags FROM all_tags")
+            && let Ok(rows) = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        {
+            for (repo, text) in rows.flatten() {
+                if let Ok(tags) = serde_json::from_str::<Vec<String>>(&text)
+                    && !tags.is_empty()
+                {
+                    map.insert(repo, tags);
                 }
             }
         }
@@ -736,13 +744,11 @@ impl State {
         let mut out = Vec::new();
         if let Ok(mut statement) = self.connection.prepare(
             "SELECT run_at, stats FROM run_stats WHERE kind = ? ORDER BY rowid DESC LIMIT ?",
-        ) {
-            if let Ok(rows) = statement.query_map(params![kind, count as i64], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            }) {
-                for (at, text) in rows.flatten() {
-                    out.push((at, serde_json::from_str(&text).unwrap_or_default()));
-                }
+        ) && let Ok(rows) = statement.query_map(params![kind, count as i64], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) {
+            for (at, text) in rows.flatten() {
+                out.push((at, serde_json::from_str(&text).unwrap_or_default()));
             }
         }
         out.reverse();
@@ -755,20 +761,18 @@ impl State {
         let oldest = crate::now_epoch() - max_age;
         if let Ok(mut statement) = self.connection.prepare(
             "SELECT repo, archived, COALESCE(name_with_owner, ''), COALESCE(stars, 0) FROM repo_info WHERE checked_epoch >= ?",
-        ) {
-            if let Ok(rows) = statement.query_map(params![oldest], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    crate::repoinfo::RepoInfo {
-                        archived: row.get::<_, i64>(1)? != 0,
-                        name_with_owner: row.get(2)?,
-                        stars: row.get::<_, i64>(3)? as u64,
-                    },
-                ))
-            }) {
-                for (repo, info) in rows.flatten() {
-                    map.insert(repo, info);
-                }
+        ) && let Ok(rows) = statement.query_map(params![oldest], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                crate::repoinfo::RepoInfo {
+                    archived: row.get::<_, i64>(1)? != 0,
+                    name_with_owner: row.get(2)?,
+                    stars: row.get::<_, i64>(3)? as u64,
+                },
+            ))
+        }) {
+            for (repo, info) in rows.flatten() {
+                map.insert(repo, info);
             }
         }
         map
@@ -1007,6 +1011,68 @@ impl State {
         Ok(())
     }
 
+    /// Saved removal status and PR link of one dead package version, if any.
+    pub fn removal_result(&self, package_id: &str, version: &str) -> Option<(String, Option<String>)> {
+        self.connection
+            .query_row(
+                "SELECT status, pr_url FROM removal_results WHERE package_id = ? AND version = ?",
+                params![package_id.to_ascii_lowercase(), version],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+            )
+            .ok()
+    }
+
+    pub fn set_removal_result(
+        &self,
+        package_id: &str,
+        version: &str,
+        status: &str,
+        detail: &str,
+        pr_url: Option<&str>,
+    ) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO removal_results (package_id, version, status, detail, pr_url, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT(package_id, version) DO UPDATE SET status=excluded.status, \
+                detail=excluded.detail, pr_url=COALESCE(excluded.pr_url, removal_results.pr_url), \
+                updated_at=excluded.updated_at",
+            params![
+                package_id.to_ascii_lowercase(),
+                version,
+                status,
+                detail,
+                pr_url,
+                crate::now_iso()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn removal_results(&self) -> Result<Vec<[String; 5]>> {
+        let mut statement = self.connection.prepare(
+            "SELECT package_id, version, status, COALESCE(detail, ''), COALESCE(pr_url, ''), updated_at \
+             FROM removal_results ORDER BY updated_at DESC",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let url: String = row.get(4)?;
+            let at: String = row.get(5)?;
+            let detail: String = row.get(3)?;
+            let combined_detail = if url.is_empty() {
+                detail
+            } else if detail.is_empty() {
+                url
+            } else {
+                format!("{url} ({detail})")
+            };
+            Ok([row.get(0)?, row.get(1)?, row.get(2)?, combined_detail, at])
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     /// When each (lower-case package id, upstream version) was first seen
     /// behind upstream, as ISO text (sorts by time).
     pub fn emission_times(&self) -> HashMap<(String, String), String> {
@@ -1014,13 +1080,12 @@ impl State {
         if let Ok(mut statement) = self
             .connection
             .prepare("SELECT package_id, upstream_version, MIN(detected_at) FROM emissions GROUP BY package_id, upstream_version")
-        {
-            if let Ok(rows) = statement.query_map([], |row| {
+            && let Ok(rows) = statement.query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
-            }) {
-                for (package_id, version, at) in rows.flatten() {
-                    map.insert((package_id.to_ascii_lowercase(), version), at);
-                }
+            })
+        {
+            for (package_id, version, at) in rows.flatten() {
+                map.insert((package_id.to_ascii_lowercase(), version), at);
             }
         }
         map

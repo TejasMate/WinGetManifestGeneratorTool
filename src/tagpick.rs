@@ -1,4 +1,4 @@
-//! Per-package choice of an upstream tag, and the version komac receives.
+//! Per-package choice of an upstream tag, and the clean WinGet version.
 //!
 //! A repository's tag list mixes several kinds of tags: `v1.2.3`, prereleases
 //! (`v2.0.0-beta.1`), nightlies (`nightly-20240101`), other components of a
@@ -6,7 +6,7 @@
 //! packages (`SapMachine.17` against tag `sapmachine-21.0.1`). The highest
 //! tag by WinGet order is often not the right one. This module filters the
 //! tags for one package, using its current WinGet version and identifier,
-//! and turns the chosen tag into a clean version for `komac --version`.
+//! and turns the chosen tag into a clean version for `pkgscout update --version`.
 
 use crate::version::compare_versions;
 use std::cmp::Ordering;
@@ -25,7 +25,7 @@ const UNSTABLE_WORDS: [&str; 16] = [
 pub struct Pick {
     /// The tag exactly as upstream wrote it. Used to look up the release.
     pub tag: String,
-    /// The version to give komac.
+    /// Clean version string for manifest generation.
     pub version: String,
 }
 
@@ -143,9 +143,9 @@ fn clean_body(body: &str) -> String {
         .to_string()
 }
 
-/// The version komac should receive for a tag, following the style of the
+/// Clean version for a tag, following the style of the
 /// current WinGet version: a `v` is kept only when WinGet's version has one.
-pub fn version_for_komac(tag: &str, current: &str) -> String {
+pub fn clean_version(tag: &str, current: &str) -> String {
     let (_prefix, body) = split_prefix(tag);
     if body.is_empty() {
         return tag.to_string();
@@ -268,11 +268,11 @@ pub fn judge(tag: &str, package_id: &str, current: &str, siblings_differ: bool) 
     }
     let version = match split_suffix(body) {
         (core, Some(word)) => match suffix_rule(&word, package_id, current) {
-            Suffix::Keep => version_for_komac(tag, current),
+            Suffix::Keep => clean_version(tag, current),
             Suffix::Drop => with_style_prefix(&clean_body(core), current),
             Suffix::Other => return Err(Reject::Component),
         },
-        (_, None) => version_for_komac(tag, current),
+        (_, None) => clean_version(tag, current),
     };
     judge_version(body, version, package_id, current, siblings_differ)
 }
@@ -485,13 +485,13 @@ mod tests {
     }
 
     #[test]
-    fn strips_v_for_komac() {
-        assert_eq!(version_for_komac("v1.2.3", "1.2.2"), "1.2.3");
-        assert_eq!(version_for_komac("V1.2.3", "1.2.2"), "1.2.3");
-        assert_eq!(version_for_komac("release-2.1", "2.0"), "2.1");
-        assert_eq!(version_for_komac("1.2.3", "1.2.2"), "1.2.3");
-        // WinGet keeps a `v` for this package, so komac keeps it too.
-        assert_eq!(version_for_komac("v1.2.3", "v1.2.2"), "v1.2.3");
+    fn strips_v_preserving_winget_style() {
+        assert_eq!(clean_version("v1.2.3", "1.2.2"), "1.2.3");
+        assert_eq!(clean_version("V1.2.3", "1.2.2"), "1.2.3");
+        assert_eq!(clean_version("release-2.1", "2.0"), "2.1");
+        assert_eq!(clean_version("1.2.3", "1.2.2"), "1.2.3");
+        // WinGet keeps a `v` for this package, so clean_version keeps it too.
+        assert_eq!(clean_version("v1.2.3", "v1.2.2"), "v1.2.3");
     }
 
     #[test]

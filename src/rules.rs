@@ -164,12 +164,12 @@ pub fn for_package(package_id: &str) -> Option<&'static Rule> {
 pub fn apply(packages: &mut [crate::index::PackageRef]) -> usize {
     let mut count = 0;
     for package in packages.iter_mut() {
-        if let Some(rule) = for_package(&package.package_id) {
-            if package.github_repo.is_empty() || rule.prefer {
-                package.github_repo.clear();
-                package.extra_source = format!("rule:{}", rule.id);
-                count += 1;
-            }
+        if let Some(rule) = for_package(&package.package_id)
+            && (package.github_repo.is_empty() || rule.prefer)
+        {
+            package.github_repo.clear();
+            package.extra_source = format!("rule:{}", rule.id);
+            count += 1;
         }
     }
     count
@@ -253,32 +253,54 @@ fn scalar(value: &serde_json::Value) -> Option<String> {
     .filter(|text| !text.is_empty())
 }
 
-fn yaml_to_json(value: &yaml_rust2::Yaml) -> serde_json::Value {
-    use yaml_rust2::Yaml;
+fn yaml_to_json(value: &serde_yaml::Value) -> serde_json::Value {
+    use serde_yaml::Value;
     match value {
-        Yaml::String(text) | Yaml::Real(text) => serde_json::Value::String(text.clone()),
-        Yaml::Integer(number) => serde_json::Value::String(number.to_string()),
-        Yaml::Boolean(flag) => serde_json::Value::Bool(*flag),
-        Yaml::Array(items) => serde_json::Value::Array(items.iter().map(yaml_to_json).collect()),
-        Yaml::Hash(map) => serde_json::Value::Object(
+        Value::String(text) => serde_json::Value::String(text.clone()),
+        Value::Number(number) => serde_json::Value::String(number.to_string()),
+        Value::Bool(flag) => serde_json::Value::Bool(*flag),
+        Value::Sequence(items) => serde_json::Value::Array(items.iter().map(yaml_to_json).collect()),
+        Value::Mapping(map) => serde_json::Value::Object(
             map.iter()
                 .filter_map(|(key, value)| {
                     let key = match key {
-                        Yaml::String(text) | Yaml::Real(text) => text.clone(),
-                        Yaml::Integer(number) => number.to_string(),
+                        Value::String(text) => text.clone(),
+                        Value::Number(number) => number.to_string(),
+                        Value::Bool(flag) => flag.to_string(),
                         _ => return None,
                     };
                     Some((key, yaml_to_json(value)))
                 })
                 .collect(),
         ),
-        _ => serde_json::Value::Null,
+        Value::Tagged(tagged) => yaml_to_json(&tagged.value),
+        Value::Null => serde_json::Value::Null,
     }
 }
 
+/// Quote bare two-part decimal scalars like `version: 1.10` so YAML float
+/// parsing does not strip trailing zeros (`1.10` -> `1.1`).
+fn quote_bare_decimals(text: &str) -> String {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r#"(?m)^(\s*(?:-\s+|[A-Za-z0-9_."-]+:\s*))(\d+\.\d*0)(\s*(?:#.*)?)$"#)
+            .expect("decimal yaml regex")
+    });
+    re.replace_all(text, "${1}\"${2}\"${3}").into_owned()
+}
+
 fn parse_yaml(text: &str) -> Result<serde_json::Value, String> {
-    let documents = yaml_rust2::YamlLoader::load_from_str(text).map_err(|error| error.to_string())?;
-    documents.first().map(yaml_to_json).ok_or_else(|| "empty YAML".to_string())
+    use serde::Deserialize;
+    let has_content = text
+        .lines()
+        .any(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'));
+    if !has_content {
+        return Err("empty YAML".to_string());
+    }
+    let prepared = quote_bare_decimals(text);
+    let de = serde_yaml::Deserializer::from_str(&prepared);
+    let doc = serde_yaml::Value::deserialize(de).map_err(|error| error.to_string())?;
+    Ok(yaml_to_json(&doc))
 }
 
 /// A JavaScript-style regex (named groups `(?<name>...)` included) for
@@ -483,10 +505,10 @@ fn discover(rule: &Rule) -> Result<Discovered, String> {
                     } else {
                         rule.platforms.contains(name)
                     };
-                    if let (true, Some(link)) = (wanted, entry.get("url").and_then(scalar)) {
-                        if !list.contains(&link) {
-                            list.push(link);
-                        }
+                    if let (true, Some(link)) = (wanted, entry.get("url").and_then(scalar))
+                        && !list.contains(&link)
+                    {
+                        list.push(link);
                     }
                 }
             } else if let Some(link) = data.get("url").and_then(scalar) {
@@ -644,7 +666,7 @@ pub fn latest(id: &str) -> Option<String> {
 
 /// Release files for the plan: the rule is asked again, and its version
 /// must still be the one the sweep saw.
-pub fn release(id: &str, version: &str) -> anyhow::Result<crate::komac::Release> {
+pub fn release(id: &str, version: &str) -> anyhow::Result<crate::planner::Release> {
     let rule = for_package(id).ok_or_else(|| anyhow::anyhow!("no rule for {id}"))?;
     let found = found(rule).map_err(|error| anyhow::anyhow!(error))?;
     let wanted = version.trim_start_matches(['v', 'V']);
@@ -654,7 +676,7 @@ pub fn release(id: &str, version: &str) -> anyhow::Result<crate::komac::Release>
     if found.urls.is_empty() {
         anyhow::bail!("the source lists no installer URLs and the rule has no templates");
     }
-    Ok(crate::komac::Release { assets: found.urls, ..Default::default() })
+    Ok(crate::planner::Release { assets: found.urls, ..Default::default() })
 }
 
 #[cfg(test)]

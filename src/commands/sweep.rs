@@ -167,14 +167,13 @@ pub(crate) fn cmd_sweep(args: SweepArgs) -> Result<()> {
     let mut known_gone = 0usize;
     for repo in grouped.keys() {
         let entry = cached.get(repo);
-        if let Some(value) = entry {
-            if fetch::is_permanent(&value.source)
-                && now - value.checked_epoch < PERMANENT_RECHECK_SECONDS
-                && !force
-            {
-                known_gone += 1;
-                continue;
-            }
+        if let Some(value) = entry
+            && fetch::is_permanent(&value.source)
+            && now - value.checked_epoch < PERMANENT_RECHECK_SECONDS
+            && !force
+        {
+            known_gone += 1;
+            continue;
         }
         // Recently released repos every TTL, quiet ones less often, each
         // with a fixed offset so rechecks spread over runs.

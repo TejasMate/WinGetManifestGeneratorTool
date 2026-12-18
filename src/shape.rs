@@ -2,7 +2,7 @@
 //! manifest offers.
 //!
 //! An update should change versions, URLs and hashes, not what kind of
-//! installers the package has. When the new manifest that komac generated
+//! installers the package has. When the newly generated manifest
 //! has another installer type (Inno -> NSIS, MSI -> EXE), loses or gains an
 //! architecture, or switches scope (user -> machine), the update needs a
 //! person to look at it: `apply` holds it for review instead of submitting.
@@ -62,7 +62,7 @@ fn list(set: &BTreeSet<String>) -> String {
 
 /// What changed from `current` to `new`, one phrase per changed set. Empty
 /// when the shape is the same. A set the current manifest leaves empty (no
-/// scope stated, say) is not compared: komac only adds what it detects.
+/// scope stated, say) is not compared: the engine only adds what it detects.
 pub fn changes(current: &Shape, new: &Shape) -> Vec<String> {
     let mut found = Vec::new();
     for (name, old, now) in [
@@ -104,7 +104,7 @@ pub fn newest_installer_manifest(repo_root: &Path, package_id: &str) -> Option<P
     best.map(|(_, path)| path)
 }
 
-/// The installer manifest komac wrote somewhere below `dir`.
+/// The generated installer manifest somewhere below `dir`.
 pub fn find_installer_manifest(dir: &Path) -> Option<PathBuf> {
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
         let path = entry.path();
@@ -123,7 +123,7 @@ pub fn find_installer_manifest(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Compare the manifest komac generated with the current one. `Ok(None)`:
+/// Compare the generated manifest with the current one. `Ok(None)`:
 /// same shape; `Ok(Some(why))`: hold for review; `Err`: could not compare.
 pub fn check(current_manifest: &Path, generated_manifest: &Path) -> Result<Option<String>, String> {
     let read = |path: &Path| -> Result<Vec<Installer>, String> {

@@ -1,7 +1,7 @@
-//! The shared candidate step: every check a row must pass before komac
-//! may submit it. `plan` runs [`check`] once per candidate and records the
-//! result in [`Checks`]; `apply` runs [`verify_before_submit`] right before
-//! each submission, so an unchecked or stale row never reaches komac.
+//! The shared candidate step: every check a row must pass before submission.
+//! `plan` runs [`check`] once per candidate and records the result in
+//! [`Checks`]; `apply` runs [`verify_before_submit`] right before each
+//! submission, so an unchecked or stale row never reaches submission.
 //!
 //! Checks, in order: vanity flag, tag filter and version clean-up
 //! (`tagpick`), GitHub release (draft, prerelease, age), one-to-one asset
@@ -43,10 +43,10 @@ impl Checks {
     }
 }
 
-/// Last check before komac runs: the item went through [`check`], and no
-/// open or merged PR has appeared since. A failed search blocks the item.
+/// Last check before manifest generation runs: the item went through [`check`],
+/// and no open or merged PR has appeared since. A failed search blocks the item.
 pub fn verify_before_submit(
-    item: &crate::komac::PlanItem,
+    item: &crate::planner::PlanItem,
     token: Option<&str>,
     settings: &crate::config::PlanConfig,
     target_repo: &str,
@@ -108,7 +108,7 @@ pub struct PlanOptions {
     pub my_login: Option<String>,
     /// Releases by `repo@tag`, used instead of a REST lookup when present:
     /// filled by the batched GraphQL lookup, or saved data in tests.
-    pub fixed_releases: HashMap<String, crate::komac::Release>,
+    pub fixed_releases: HashMap<String, crate::planner::Release>,
     /// Every open PR of the target repository, fetched once per run.
     /// `None` when it could not be fetched (then each package is searched).
     pub open_prs: Option<Vec<crate::prcheck::PrHit>>,
@@ -119,15 +119,15 @@ pub struct PlanOptions {
     pub pacer: Pacer,
 }
 
-pub fn komac_command(
+pub fn update_command(
     package_id: &str,
     version: &str,
     urls: &[String],
     release_notes_url: Option<&str>,
 ) -> String {
-    let mut command = format!("komac update {package_id} --version {version}");
+    let mut command = format!("pkgscout update {package_id} --version {version}");
     if !urls.is_empty() {
-        // komac takes `--urls <URLS>...` as separate arguments, not a list.
+        // pkgscout update takes `--urls <URLS>...` as separate arguments, not a list.
         command.push_str(&format!(" --urls {}", urls.join(" ")));
     }
     if let Some(url) = release_notes_url {
@@ -170,10 +170,10 @@ impl Pacer {
 
 /// Check one candidate and, when it passes, build its plan item.
 pub fn check(
-    candidate: &crate::komac::Candidate,
+    candidate: &crate::planner::Candidate,
     token: Option<&str>,
     options: &PlanOptions,
-) -> std::result::Result<crate::komac::PlanItem, String> {
+) -> std::result::Result<crate::planner::PlanItem, String> {
     if candidate.vanity_url && !options.allow_vanity {
         return Err("vanity URL: one installer URL is reused across versions with different hashes (use --allow-vanity)".into());
     }
@@ -184,10 +184,10 @@ pub fn check(
         .map_err(|why| format!("review: {why}"))?;
 
     if !options.resolve_urls {
-        return Ok(crate::komac::PlanItem {
+        return Ok(crate::planner::PlanItem {
             package_id: candidate.package_id.clone(),
             repo: candidate.repo.clone(),
-            command: komac_command(&candidate.package_id, &version, &[], None),
+            command: update_command(&candidate.package_id, &version, &[], None),
             version,
             tag,
             urls: Vec::new(),
@@ -202,10 +202,10 @@ pub fn check(
     let is_github = candidate.repo.contains('/');
     // Duplicate check against the open-PR list first: it costs nothing and
     // saves the release lookup for packages that already have a PR.
-    if let Some(open) = &options.open_prs {
-        if let Some(hit) = crate::prcheck::open_duplicate(open, &candidate.package_id, &version) {
-            return Err(format!("open PR already exists: {}", hit.url));
-        }
+    if let Some(open) = &options.open_prs
+        && let Some(hit) = crate::prcheck::open_duplicate(open, &candidate.package_id, &version)
+    {
+        return Err(format!("open PR already exists: {}", hit.url));
     }
     let Some((current_version, installers)) =
         options.current.get(&candidate.package_id.to_ascii_lowercase())
@@ -222,7 +222,7 @@ pub fn check(
         Ok(release)
     } else if is_github {
         options.pacer.rest(delay);
-        crate::komac::fetch_release(&candidate.repo, &tag, token, delay)
+        crate::planner::fetch_release(&candidate.repo, &tag, token, delay)
     } else {
         let source = options
             .extra_sources
@@ -238,14 +238,13 @@ pub fn check(
     if release.prerelease && !options.settings.allow_prerelease {
         return Err("GitHub marks the release as a prerelease".into());
     }
-    if options.settings.min_release_age_hours > 0.0 {
-        if let Some(age) = release.published_at.as_deref().and_then(age_hours) {
-            if age < options.settings.min_release_age_hours {
-                return Err(format!(
-                    "release is {age:.1}h old, younger than min_release_age_hours"
-                ));
-            }
-        }
+    if options.settings.min_release_age_hours > 0.0
+        && let Some(age) = release.published_at.as_deref().and_then(age_hours)
+        && age < options.settings.min_release_age_hours
+    {
+        return Err(format!(
+            "release is {age:.1}h old, younger than min_release_age_hours"
+        ));
     }
 
     // SourceForge lists files for a whole project, where another product
@@ -272,16 +271,15 @@ pub fn check(
         ));
     }
 
-    if options.check_current_urls {
-        if let Some(url) = matched
+    if options.check_current_urls
+        && let Some(url) = matched
             .urls
             .iter()
             .find(|url| installers.iter().any(|old| old.url.eq_ignore_ascii_case(url)))
-        {
-            return Err(format!(
-                "new installer URL equals the current one (vanity URL, hash would change): {url}"
-            ));
-        }
+    {
+        return Err(format!(
+            "new installer URL equals the current one (vanity URL, hash would change): {url}"
+        ));
     }
 
     if options.settings.file_check {
@@ -295,7 +293,7 @@ pub fn check(
             .map_err(|why| format!("file check: {why}"))?;
     }
     // Installer type: a new file of another kind (Inno -> NSIS, MSI ->
-    // EXE) makes komac fail or produce a wrong manifest.
+    // EXE) causes manifest generation to fail or produce a wrong manifest.
     if options.settings.type_check {
         for (new_url, old_url) in matched.urls.iter().zip(matched.replaces.iter()) {
             let current_type = installers
@@ -305,16 +303,16 @@ pub fn check(
             if crate::filecheck::comparable(current_type.unwrap_or("")).is_none() {
                 continue;
             }
-            if let Some(sniffed) = crate::filecheck::sniff_type(new_url) {
-                if let Some((was, now)) = crate::filecheck::type_change(current_type, sniffed) {
-                    return Err(format!("review: installer type changed from {was} to {now}: {new_url}"));
-                }
+            if let Some(sniffed) = crate::filecheck::sniff_type(new_url)
+                && let Some((was, now)) = crate::filecheck::type_change(current_type, sniffed)
+            {
+                return Err(format!("review: installer type changed from {was} to {now}: {new_url}"));
             }
         }
     }
 
     let (matched_count, matched_needed) = (matched.urls.len(), matched.needed);
-    // GitHub: komac fills the release notes itself; other hosts need it given.
+    // GitHub: the engine fills release notes itself; other hosts need it given.
     let release_notes_url = if is_github { None } else { release.page_url.clone() };
     let mut pr_checked_at = None;
     if options.settings.pr_check {
@@ -350,10 +348,10 @@ pub fn check(
         pr_checked_at = Some(crate::now_iso());
     }
 
-    Ok(crate::komac::PlanItem {
+    Ok(crate::planner::PlanItem {
         package_id: candidate.package_id.clone(),
         repo: candidate.repo.clone(),
-        command: komac_command(
+        command: update_command(
             &candidate.package_id,
             &version,
             &matched.urls,

@@ -1,7 +1,7 @@
-//! Stage 5: turn upstream candidates into komac commands.
+//! Stage 5: turn upstream candidates into update plan items.
 //!
 //! Only this stage spends REST quota (one release lookup per candidate, not per
-//! repository), because komac needs the real asset URLs. Everything before it
+//! repository), because generating manifests needs the real asset URLs. Everything before it
 //! is unmetered.
 
 use anyhow::{anyhow, Context, Result};
@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
-const USER_AGENT: &str = "pkgscout/0.1 (+komac planner)";
+const USER_AGENT: &str = "pkgscout/0.1 (+update planner)";
 const ACCEPT: &str = "application/vnd.github+json";
 
 #[derive(Debug, Clone, Deserialize)]
@@ -60,7 +60,7 @@ pub struct PlanItem {
     #[serde(default)]
     pub checks: Option<crate::candidate::Checks>,
     /// Release page for `--release-notes-url`. Set for hosts other than
-    /// GitHub only: for GitHub, komac finds the release notes itself.
+    /// GitHub only: for GitHub, the engine finds the release notes itself.
     #[serde(default)]
     pub release_notes_url: Option<String>,
 }
@@ -88,14 +88,13 @@ pub fn read_candidates(path: &Path) -> Result<Vec<Candidate>> {
 /// `x-ratelimit-reset` (capped at 15 minutes). Secondary limit:
 /// `Retry-After`, else 60 seconds.
 pub fn rate_limit_wait(response: &crate::http::Head) -> u64 {
-    if response.header("x-ratelimit-remaining") == Some("0") {
-        if let Some(reset) = response
+    if response.header("x-ratelimit-remaining") == Some("0")
+        && let Some(reset) = response
             .header("x-ratelimit-reset")
             .and_then(|value| value.parse::<f64>().ok())
-        {
-            let wait = (reset - crate::now_epoch()).ceil().max(1.0) as u64 + 1;
-            return wait.min(900);
-        }
+    {
+        let wait = (reset - crate::now_epoch()).ceil().max(1.0) as u64 + 1;
+        return wait.min(900);
     }
     response
         .header("Retry-After")
@@ -465,49 +464,52 @@ pub fn build_plan_with_options(
     }
 
     // 2a. All open PRs once, for local duplicate checks (only if needed).
-    if options.resolve_urls && !to_check.is_empty() && options.fetch_open_prs && options.open_prs.is_none() {
-        if let Some(token) = token {
-            let started = std::time::Instant::now();
-            match crate::prcheck::open_prs(&options.target_repo, token) {
-                Ok(list) => {
-                    eprintln!(
-                        "plan: {} open PRs in {} fetched in {:.1}s",
-                        list.len(),
-                        options.target_repo,
-                        started.elapsed().as_secs_f64()
-                    );
-                    options.open_prs = Some(list);
-                }
-                Err(error) => eprintln!("warning: open PR list failed ({error}); searching per package"),
+    if options.resolve_urls
+        && !to_check.is_empty()
+        && options.fetch_open_prs
+        && options.open_prs.is_none()
+        && let Some(token) = token
+    {
+        let started = std::time::Instant::now();
+        match crate::prcheck::open_prs(&options.target_repo, token) {
+            Ok(list) => {
+                eprintln!(
+                    "plan: {} open PRs in {} fetched in {:.1}s",
+                    list.len(),
+                    options.target_repo,
+                    started.elapsed().as_secs_f64()
+                );
+                options.open_prs = Some(list);
             }
+            Err(error) => eprintln!("warning: open PR list failed ({error}); searching per package"),
         }
     }
 
     // 2b. Batch the GitHub release lookups.
-    if options.resolve_urls {
-        if let Some(token) = token {
-            let pairs: Vec<(String, String)> = to_check
-                .iter()
-                .map(|index| &candidates[*index])
-                .filter(|candidate| candidate.repo.contains('/'))
-                .filter(|candidate| {
-                    !options
-                        .fixed_releases
-                        .contains_key(&format!("{}@{}", candidate.repo, candidate.tag()))
-                })
-                .map(|candidate| (candidate.repo.clone(), candidate.tag().to_string()))
-                .collect();
-            if !pairs.is_empty() {
-                let started = std::time::Instant::now();
-                let found = releases_batch(&pairs, token);
-                eprintln!(
-                    "plan: {} of {} GitHub releases fetched in batches in {:.1}s",
-                    found.len(),
-                    pairs.len(),
-                    started.elapsed().as_secs_f64()
-                );
-                options.fixed_releases.extend(found);
-            }
+    if options.resolve_urls
+        && let Some(token) = token
+    {
+        let pairs: Vec<(String, String)> = to_check
+            .iter()
+            .map(|index| &candidates[*index])
+            .filter(|candidate| candidate.repo.contains('/'))
+            .filter(|candidate| {
+                !options
+                    .fixed_releases
+                    .contains_key(&format!("{}@{}", candidate.repo, candidate.tag()))
+            })
+            .map(|candidate| (candidate.repo.clone(), candidate.tag().to_string()))
+            .collect();
+        if !pairs.is_empty() {
+            let started = std::time::Instant::now();
+            let found = releases_batch(&pairs, token);
+            eprintln!(
+                "plan: {} of {} GitHub releases fetched in batches in {:.1}s",
+                found.len(),
+                pairs.len(),
+                started.elapsed().as_secs_f64()
+            );
+            options.fixed_releases.extend(found);
         }
     }
 
@@ -559,18 +561,18 @@ pub fn build_plan_with_options(
         let tag = candidate.tag().to_string();
         match result {
             Ok(item) => {
-                if let (Some(state), true) = (cache, options.resolve_urls) {
-                    if let Ok(json) = serde_json::to_string(&item) {
-                        let _ = state.save_plan_result(&candidate.package_id, &tag, "planned", &json, "");
-                    }
+                if let (Some(state), true) = (cache, options.resolve_urls)
+                    && let Ok(json) = serde_json::to_string(&item)
+                {
+                    let _ = state.save_plan_result(&candidate.package_id, &tag, "planned", &json, "");
                 }
                 items.push((index, item));
             }
             Err(reason) => {
-                if let (Some(state), true) = (cache, options.resolve_urls) {
-                    if !is_transient(&reason) {
-                        let _ = state.save_plan_result(&candidate.package_id, &tag, "skipped", "", &reason);
-                    }
+                if let (Some(state), true) = (cache, options.resolve_urls)
+                    && !is_transient(&reason)
+                {
+                    let _ = state.save_plan_result(&candidate.package_id, &tag, "skipped", "", &reason);
                 }
                 skipped.push((index, skip_row(candidate, reason)));
             }
@@ -599,20 +601,20 @@ pub fn build_plan_with_options(
     (items, skipped, new_items)
 }
 
-/// Commands that are new since the last run, in `komac_plan_new.txt`.
+/// Commands that are new since the last run, in `plan_new.txt`.
 pub fn write_new(items: &[PlanItem], out_dir: &Path) -> Result<std::path::PathBuf> {
     std::fs::create_dir_all(out_dir)?;
-    let path = out_dir.join("komac_plan_new.txt");
+    let path = out_dir.join("plan_new.txt");
     let body: String = items.iter().map(|item| format!("{}\n", item.command)).collect();
     std::fs::write(&path, body)?;
-    // The same items as a plan file, for `apply --plan komac_plan_new.json`.
-    std::fs::write(out_dir.join("komac_plan_new.json"), serde_json::to_string_pretty(items)?)?;
+    // The same items as a plan file, for `apply --plan plan_new.json`.
+    std::fs::write(out_dir.join("plan_new.json"), serde_json::to_string_pretty(items)?)?;
     Ok(path)
 }
 
 pub fn write_skipped(skipped: &[Skipped], out_dir: &Path) -> Result<std::path::PathBuf> {
     std::fs::create_dir_all(out_dir)?;
-    let path = out_dir.join("komac_skipped.csv");
+    let path = out_dir.join("skipped.csv");
     let mut writer = csv::Writer::from_path(&path)?;
     for row in skipped {
         writer.serialize(row)?;
@@ -626,8 +628,8 @@ pub fn write_plan(
     out_dir: &Path,
 ) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
     std::fs::create_dir_all(out_dir)?;
-    let json_path = out_dir.join("komac_plan.json");
-    let text_path = out_dir.join("komac_plan.txt");
+    let json_path = out_dir.join("plan.json");
+    let text_path = out_dir.join("plan.txt");
     std::fs::write(&json_path, serde_json::to_string_pretty(items)?)?;
     let body = items
         .iter()

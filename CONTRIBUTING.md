@@ -12,7 +12,6 @@ Requirements:
 - git
 - A clone of [winget-pkgs](https://github.com/microsoft/winget-pkgs) next to
   this folder (`../winget-pkgs`), for anything that reads manifests
-- [komac](https://github.com/russellbanks/Komac), only to try `apply`
 
 ```powershell
 cargo build
@@ -34,7 +33,7 @@ variable named by `token_env` (default `GITHUB_TOKEN`) and never stored.
 | `src/tagpick.rs`, `src/version.rs` | Choose a tag per package; WinGet version order and style |
 | `src/candidate.rs` | The shared checks every planned update must pass |
 | `src/assets.rs`, `src/filecheck.rs` | Match new release files to current installers; check them |
-| `src/komac.rs`, `src/applyrun.rs` | Build the plan; run komac with a run log |
+| `src/planner.rs`, `src/applyrun.rs`, `src/engine/` | Build the plan; generate manifests and submit PRs with a run log |
 | `src/prcheck.rs` | Search winget-pkgs for existing pull requests |
 | `src/debugcsv.rs` | One-row-per-package debug CSV |
 | `src/state.rs`, `src/config.rs` | SQLite state; settings file |

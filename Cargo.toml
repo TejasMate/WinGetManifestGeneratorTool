@@ -1,31 +1,106 @@
 [package]
 name = "pkgscout"
 version = "0.1.0"
-edition = "2021"
-description = "Finds WinGet packages with newer upstream releases and turns the safe ones into komac update commands"
+edition = "2024"
+rust-version = "1.96"
+description = "Finds WinGet packages with newer upstream releases and generates/submits winget-pkgs updates"
 authors = ["Tejas Mate"]
 license = "GPL-3.0-or-later"
 repository = "https://github.com/TejasMate/PkgScout"
 readme = "README.md"
-keywords = ["winget", "komac", "windows", "package-manager", "automation"]
+keywords = ["winget", "winget-pkgs", "windows", "package-manager", "automation"]
 categories = ["command-line-utilities"]
+build = "build.rs"
 
 [dependencies]
-anyhow = "1"
-clap = { version = "4", features = ["derive"] }
-regex = "1"
+# PkgScout pipeline dependencies
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "cargo", "env"] }
+clap_complete = "4.6.12"
+csv = "1.4.0"
+jwalk = "0.9.0"
+rayon = "1.12.0"
+regex = "1.13.2"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+toml = "1.2.3"
 walkdir = "3"
-jwalk = "0.8"
-rayon = "1"
-rusqlite = { version = "0.32", features = ["bundled"] }
-ureq = { version = "3", features = ["json"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-csv = "1"
-sha2 = "0.11"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-toml = "1.2"
-yaml-rust2 = "0.13"
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "serde"] }
+
+# Integrated manifest generation and GitHub submission engine dependencies
+anstream = "1.0.0"
+base64ct = { version = "1.8.3", features = ["std"] }
+bitflags = "2.13.2"
+bon = "3.10.3"
+bzip2 = "0.6.1"
+cab = "0.6.0"
+camino = { version = "1.2.6", features = ["serde1"] }
+codepage = "0.1.3"
+color-eyre = { version = "0.6.5", default-features = false }
+compact_str = "0.10.0"
+cynic = { version = "3.14.0", features = ["http-reqwest"] }
+encoding_rs = "0.8.44"
+flate2 = "1.1.11"
+futures-util = "0.3.34"
+html2text = "0.17.4"
+indexmap = "2.14.2"
+indextree = "4.9.2"
+indicatif = "0.18.6"
+inno = "0.7.6"
+itertools = "0.15.0"
+itoa = "1.0.19"
+keyring-core = "1.1.0"
+lzma-rust2 = { version = "0.25.0", features = ["std"] }
+memchr = "2.8.3"
+msi = "0.11.1"
+nt-time = { version = "0.15.0", features = ["chrono"] }
+open = "5.4.5"
+owo-colors = "4.4.2"
+percent-encoding = "2.3.2"
+quick-xml = { version = "0.42.0", features = ["serialize"] }
+rand = "0.10.4"
+reqwest = { version = "0.13.5", default-features = false, features = ["charset", "http2", "stream", "system-proxy"] }
+rpassword = "7"
+secrecy = "0.10.3"
+serde_yaml = { package = "yaml_serde", version = "0.10.7" }
+sevenz-rust2 = "0.25.0"
+strsim = "0.11.1"
+strum = { version = "0.28.0", features = ["derive"] }
+supports-hyperlinks = "3.2.0"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "fs", "parking_lot", "time"] }
+tracing = { version = "0.1.44", features = ["release_max_level_warn"] }
+tracing-subscriber = "0.3.23"
+typed-path = "0.13.0"
+url = { version = "2.5.9", features = ["serde"] }
+uuid = { version = "1.29.3", features = ["serde", "v4"] }
+winget-types = { version = "0.6.0", features = ["serde", "std", "chrono"] }
+zerocopy = { version = "0.8.66", features = ["derive", "std"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate", "deflate64"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))'.dependencies]
+dbus-secret-service-keyring-store = { version = "1.1.0", features = ["vendored"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = { version = "1.1.0", default-features = false }
+
+[features]
+default = ["rustls"]
+rustls = ["dbus-secret-service-keyring-store/crypto-rust", "reqwest/rustls"]
+openssl = ["dbus-secret-service-keyring-store/crypto-openssl", "reqwest/native-tls-vendored"]
+
+[build-dependencies]
+cynic-codegen = { version = "3.14.0", features = ["rkyv"] }
+
+[dev-dependencies]
+indoc = "2.0.8"
+rstest = "0.29.1"
 
 [profile.release]
 lto = "thin"

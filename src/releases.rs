@@ -11,7 +11,7 @@
 //!
 //! All are public, read-only and need no token.
 
-use crate::komac::Release;
+use crate::planner::Release;
 use anyhow::{anyhow, Result};
 use std::collections::HashMap;
 use std::time::Duration;

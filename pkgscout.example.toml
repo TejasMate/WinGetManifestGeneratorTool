@@ -30,8 +30,8 @@ type_check = true                    # read 2 MB of each new installer; review i
 # reason = "publisher submits updates with its own bot"
 
 [apply]
-pause_seconds = 0                    # wait between komac submissions
-retries = 2                          # extra tries after a temporary komac failure (network, rate limit)
+pause_seconds = 0                    # wait between PR submissions
+retries = 2                          # extra tries after a temporary failure (network, rate limit)
 retry_wait_seconds = 30              # first wait; doubles for each later try
 close_superseded = true              # close your older open PRs for a package after submitting a newer version (needs my_login)
 

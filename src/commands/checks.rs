@@ -2,18 +2,70 @@
 
 use crate::*;
 
-pub(crate) fn cmd_health(repo_root: PathBuf, db: PathBuf) -> Result<()> {
-    println!("health check");
+pub(crate) fn cmd_health(repo_root: PathBuf, db: PathBuf, json: bool) -> Result<()> {
     let manifests = repo_root.join("manifests");
+    let manifests_found = manifests.is_dir();
+    let commit = repo_commit(&repo_root);
+    let db_exists = db.exists();
+    let lock_path = state::lock_path_for(&db);
+    let lock_exists = lock_path.exists();
+
+    if json {
+        let mut stamps = serde_json::Map::new();
+        let (db_ok, db_error, index_cached, vanity_cached, file_cache_rows, last_vanity) =
+            match State::open(&db) {
+                Ok(state) => {
+                    for key in ["index_commit", "vanity_commit", "vanity_built_at", "index_built_at"] {
+                        let val = state
+                            .get_meta(key)
+                            .ok()
+                            .flatten()
+                            .map(serde_json::Value::String)
+                            .unwrap_or(serde_json::Value::Null);
+                        stamps.insert(key.to_string(), val);
+                    }
+                    (
+                        true,
+                        None,
+                        state.cached_index().map(|v| v.len()).unwrap_or(0),
+                        state.vanity_packages().map(|v| v.len()).unwrap_or(0),
+                        state.file_cache_count(),
+                        stored_vanity_counts(&state),
+                    )
+                }
+                Err(err) => (false, Some(err.to_string()), 0, 0, 0, None),
+            };
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "repo_root": repo_root.display().to_string(),
+                "manifests_found": manifests_found,
+                "repo_commit": commit,
+                "database": db.display().to_string(),
+                "database_exists": db_exists,
+                "database_lock": lock_path.display().to_string(),
+                "database_locked": lock_exists,
+                "database_open_ok": db_ok,
+                "database_error": db_error,
+                "index_packages_cached": index_cached,
+                "vanity_packages_cached": vanity_cached,
+                "file_cache_rows": file_cache_rows,
+                "stamps": stamps,
+                "last_vanity_scan": last_vanity,
+            }))?
+        );
+        return Ok(());
+    }
+
+    println!("health check");
     println!(
         "  repo root               : {} ({})",
         repo_root.display(),
-        if manifests.is_dir() { "manifests folder found" } else { "manifests folder NOT found" }
+        if manifests_found { "manifests folder found" } else { "manifests folder NOT found" }
     );
-    println!("  repo commit             : {}", repo_commit(&repo_root).as_deref().unwrap_or("none (not a git copy)"));
-    println!("  database                : {} ({})", db.display(), if db.exists() { "exists" } else { "missing (a run will create it)" });
-    let lock_path = state::lock_path_for(&db);
-    println!("  database lock           : {} ({})", lock_path.display(), if lock_path.exists() { "present: another run may be active" } else { "not present" });
+    println!("  repo commit             : {}", commit.as_deref().unwrap_or("none (not a git copy)"));
+    println!("  database                : {} ({})", db.display(), if db_exists { "exists" } else { "missing (a run will create it)" });
+    println!("  database lock           : {} ({})", lock_path.display(), if lock_exists { "present: another run may be active" } else { "not present" });
     match State::open(&db) {
         Ok(state) => {
             println!("  index packages cached   : {}", state.cached_index().map(|v| v.len()).unwrap_or(0));

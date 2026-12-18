@@ -1,27 +1,60 @@
-//! HTTP on ureq 3, with the small surface the tool uses: headers and a
-//! timeout per request, and an error that carries the HTTP status and the
-//! response headers (rate-limit waits read `Retry-After` and
-//! `x-ratelimit-*` from 403/429 answers).
+//! Synchronous HTTP facade backed by the shared `reqwest` + `tokio` stack.
 //!
-//! One shared agent keeps connections open. It is configured so that
-//! 4xx/5xx answers come back as responses; [`Request::call`] turns them into
-//! [`Error::Status`] itself, keeping the headers.
+//! Keeps the small surface the pipeline uses: per-request headers, response
+//! and overall timeouts, optional redirect suppression, streaming body reads,
+//! and an [`Error`] that preserves HTTP status codes and response headers
+//! (`Retry-After`, `x-ratelimit-*`) on 4xx/5xx answers.
+//!
+//! Requests run on a dedicated background Tokio runtime via channel handoff,
+//! so callers work identically from plain threads, Rayon workers, or inside
+//! another Tokio runtime without nested `block_on` panics.
 
 use std::io::Read;
+use std::sync::mpsc::{self, Receiver};
 use std::sync::OnceLock;
 use std::time::Duration;
 
 /// Bodies read into memory are capped (feeds, API answers).
 const BODY_LIMIT: u64 = 64 * 1024 * 1024;
 
-fn agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        ureq::Agent::config_builder()
-            .http_status_as_error(false)
+fn runtime() -> &'static tokio::runtime::Runtime {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("pkgscout-http")
+            .enable_all()
             .build()
-            .into()
+            .expect("http runtime")
     })
+}
+
+fn client(follow_redirects: bool) -> &'static reqwest::Client {
+    static FOLLOW: OnceLock<reqwest::Client> = OnceLock::new();
+    static NO_FOLLOW: OnceLock<reqwest::Client> = OnceLock::new();
+    if follow_redirects {
+        FOLLOW.get_or_init(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::limited(10))
+                .build()
+                .expect("http client")
+        })
+    } else {
+        NO_FOLLOW.get_or_init(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("http client (no redirects)")
+        })
+    }
+}
+
+fn wait_channel<T>(rx: Receiver<T>) -> Option<T> {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        tokio::task::block_in_place(|| rx.recv().ok())
+    } else {
+        rx.recv().ok()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -103,49 +136,83 @@ impl Request {
     }
 
     fn send(self, body: Option<String>) -> Result<Response, Error> {
-        let result = match self.method {
-            Method::Get | Method::Head => {
-                let mut builder = match self.method {
-                    Method::Head => agent().head(&self.url),
-                    _ => agent().get(&self.url),
-                };
-                for (name, value) in &self.headers {
-                    builder = builder.header(name, value);
-                }
-                builder
-                    .config()
-                    .timeout_global(self.timeout)
-                    .timeout_recv_response(self.response_timeout)
-                    .max_redirects(if self.follow_redirects { 10 } else { 0 })
-                    .build()
-                    .call()
+        let (head_tx, head_rx) = mpsc::sync_channel::<Result<(Head, Receiver<std::io::Result<Vec<u8>>>), Error>>(1);
+        runtime().handle().spawn(async move {
+            let http_client = client(self.follow_redirects);
+            let req_method = match self.method {
+                Method::Get => reqwest::Method::GET,
+                Method::Head => reqwest::Method::HEAD,
+                Method::Post => reqwest::Method::POST,
+                Method::Patch => reqwest::Method::PATCH,
+            };
+            let mut builder = http_client.request(req_method, &self.url);
+            if matches!(self.method, Method::Post | Method::Patch) {
+                builder = builder.header("Content-Type", "application/json");
             }
-            Method::Post | Method::Patch => {
-                let mut builder = match self.method {
-                    Method::Patch => agent().patch(&self.url),
-                    _ => agent().post(&self.url),
-                }
-                .header("Content-Type", "application/json");
-                for (name, value) in &self.headers {
-                    builder = builder.header(name, value);
-                }
-                builder
-                    .config()
-                    .timeout_global(self.timeout)
-                    .timeout_recv_response(self.response_timeout)
-                    .max_redirects(if self.follow_redirects { 10 } else { 0 })
-                    .build()
-                    .send(body.unwrap_or_default())
+            for (name, value) in &self.headers {
+                builder = builder.header(name.as_str(), value.as_str());
             }
-        };
-        let response = result.map_err(Error::Transport)?;
-        let (parts, body) = response.into_parts();
-        let status = parts.status.as_u16();
-        let head = Head { status, headers: parts.headers };
-        if status >= 400 {
-            return Err(Error::Status(status, head));
+            if let Some(limit) = self.timeout {
+                builder = builder.timeout(limit);
+            }
+            if let Some(payload) = body {
+                builder = builder.body(payload);
+            }
+
+            let send_fut = builder.send();
+            let sent = match self.response_timeout {
+                Some(resp_limit) => match tokio::time::timeout(resp_limit, send_fut).await {
+                    Ok(res) => res.map_err(Error::from_reqwest),
+                    Err(_) => Err(Error::Message(format!(
+                        "response header timeout after {}s",
+                        resp_limit.as_secs_f64()
+                    ))),
+                },
+                None => send_fut.await.map_err(Error::from_reqwest),
+            };
+
+            let mut response = match sent {
+                Ok(resp) => resp,
+                Err(err) => {
+                    let _ = head_tx.send(Err(err));
+                    return;
+                }
+            };
+
+            let status = response.status().as_u16();
+            let headers = response.headers().clone();
+            let head = Head { status, headers };
+            if status >= 400 {
+                let _ = head_tx.send(Err(Error::Status(status, head)));
+                return;
+            }
+
+            let (body_tx, body_rx) = mpsc::sync_channel::<std::io::Result<Vec<u8>>>(4);
+            if head_tx.send(Ok((head, body_rx))).is_err() {
+                return;
+            }
+
+            loop {
+                match response.chunk().await {
+                    Ok(Some(chunk)) => {
+                        if body_tx.send(Ok(chunk.to_vec())).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(err) => {
+                        let _ = body_tx.send(Err(std::io::Error::other(err.to_string())));
+                        break;
+                    }
+                }
+            }
+        });
+
+        match wait_channel(head_rx) {
+            Some(Ok((head, body_rx))) => Ok(Response { head, body_rx }),
+            Some(Err(err)) => Err(err),
+            None => Err(Error::Message("HTTP worker channel closed unexpectedly".into())),
         }
-        Ok(Response { head, body })
     }
 }
 
@@ -153,7 +220,7 @@ impl Request {
 #[derive(Debug)]
 pub struct Head {
     status: u16,
-    headers: ureq::http::HeaderMap,
+    headers: reqwest::header::HeaderMap,
 }
 
 impl Head {
@@ -166,7 +233,41 @@ impl Head {
 /// A successful answer (status below 400).
 pub struct Response {
     head: Head,
-    body: ureq::Body,
+    body_rx: Receiver<std::io::Result<Vec<u8>>>,
+}
+
+struct ChannelReader {
+    rx: Receiver<std::io::Result<Vec<u8>>>,
+    current: Vec<u8>,
+    offset: usize,
+}
+
+impl Read for ChannelReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        while self.offset >= self.current.len() {
+            let next = if tokio::runtime::Handle::try_current().is_ok() {
+                tokio::task::block_in_place(|| self.rx.recv())
+            } else {
+                self.rx.recv()
+            };
+            match next {
+                Ok(Ok(chunk)) => {
+                    self.current = chunk;
+                    self.offset = 0;
+                }
+                Ok(Err(err)) => return Err(err),
+                Err(_) => return Ok(0),
+            }
+        }
+        let available = &self.current[self.offset..];
+        let to_copy = available.len().min(buf.len());
+        buf[..to_copy].copy_from_slice(&available[..to_copy]);
+        self.offset += to_copy;
+        Ok(to_copy)
+    }
 }
 
 impl Response {
@@ -178,23 +279,27 @@ impl Response {
         self.head.header(name)
     }
 
-    pub fn into_string(mut self) -> std::io::Result<String> {
-        self.body
-            .with_config()
-            .limit(BODY_LIMIT)
-            .read_to_string()
-            .map_err(std::io::Error::other)
+    fn read_limited_bytes(self) -> std::io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        let mut limited = self.into_reader().take(BODY_LIMIT + 1);
+        limited.read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > BODY_LIMIT {
+            return Err(std::io::Error::other(format!(
+                "HTTP response body exceeds {BODY_LIMIT} bytes"
+            )));
+        }
+        Ok(bytes)
+    }
+
+    pub fn into_string(self) -> std::io::Result<String> {
+        let bytes = self.read_limited_bytes()?;
+        String::from_utf8(bytes).map_err(std::io::Error::other)
     }
 
     /// The body as text; bytes that are not UTF-8 (pages in Windows-1251,
     /// Latin-1, ...) become replacement characters instead of an error.
-    pub fn into_text_lossy(mut self) -> std::io::Result<String> {
-        let bytes = self
-            .body
-            .with_config()
-            .limit(BODY_LIMIT)
-            .read_to_vec()
-            .map_err(std::io::Error::other)?;
+    pub fn into_text_lossy(self) -> std::io::Result<String> {
+        let bytes = self.read_limited_bytes()?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
@@ -205,7 +310,11 @@ impl Response {
 
     /// The body as a stream (no size limit; for large downloads).
     pub fn into_reader(self) -> impl Read + Send + 'static {
-        self.body.into_reader()
+        ChannelReader {
+            rx: self.body_rx,
+            current: Vec::new(),
+            offset: 0,
+        }
     }
 }
 
@@ -214,14 +323,61 @@ pub enum Error {
     /// The server answered with this status (4xx/5xx).
     Status(u16, Head),
     /// No answer: DNS, connection, TLS, timeout.
-    Transport(ureq::Error),
+    Transport {
+        message: String,
+        host_not_found: bool,
+    },
+    /// Local timeout or channel error.
+    Message(String),
+}
+
+impl Error {
+    fn from_reqwest(error: reqwest::Error) -> Self {
+        let mut chain = error.to_string();
+        let mut cur = std::error::Error::source(&error);
+        while let Some(src) = cur {
+            chain.push_str(": ");
+            chain.push_str(&src.to_string());
+            cur = src.source();
+        }
+        let host_not_found = is_nxdomain_message(&chain);
+        Self::Transport {
+            message: chain,
+            host_not_found,
+        }
+    }
+
+    /// True when DNS reported a non-existent domain (rather than a transient timeout).
+    pub fn is_host_not_found(&self) -> bool {
+        matches!(
+            self,
+            Self::Transport {
+                host_not_found: true,
+                ..
+            }
+        )
+    }
+}
+
+fn is_nxdomain_message(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("temporary failure in name resolution") || lower.contains("try again") {
+        return false;
+    }
+    const MARKERS: [&str; 4] = [
+        "nodename nor servname provided",
+        "name or service not known",
+        "no such host is known",
+        "no record found",
+    ];
+    MARKERS.iter().any(|marker| lower.contains(marker))
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Status(code, _) => write!(f, "HTTP status {code}"),
-            Error::Transport(error) => write!(f, "{error}"),
+            Error::Transport { message, .. } | Error::Message(message) => write!(f, "{message}"),
         }
     }
 }
@@ -233,12 +389,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn detects_definite_dns_nxdomain_messages() {
+        assert!(is_nxdomain_message(
+            "dns error: failed to lookup address information: nodename nor servname provided, or not known"
+        ));
+        assert!(is_nxdomain_message(
+            "dns error: Name or service not known"
+        ));
+        assert!(is_nxdomain_message(
+            "dns error: No such host is known. (os error 11001)"
+        ));
+        assert!(!is_nxdomain_message(
+            "dns error: Temporary failure in name resolution"
+        ));
+        assert!(!is_nxdomain_message("connection timed out"));
+    }
+
+    #[test]
     #[ignore]
     fn live_status_headers_and_body() {
-        let ok = get("https://api.github.com/zen").set("User-Agent", "pkgscout-test").timeout(Duration::from_secs(30)).call().unwrap();
+        let ok = get("https://api.github.com/zen")
+            .set("User-Agent", "pkgscout-test")
+            .timeout(Duration::from_secs(30))
+            .call()
+            .unwrap();
         assert_eq!(ok.status(), 200);
         assert!(!ok.into_string().unwrap().is_empty());
-        match get("https://github.com/cli/cli/releases/tag/no-such-tag-xyz").timeout(Duration::from_secs(30)).call() {
+        match get("https://github.com/cli/cli/releases/tag/no-such-tag-xyz")
+            .timeout(Duration::from_secs(30))
+            .call()
+        {
             Err(Error::Status(404, head)) => assert_eq!(head.status, 404),
             other => panic!("expected 404, got {:?}", other.map(|r| r.status())),
         }

@@ -199,13 +199,13 @@ pub fn check_rows_cached(
                 .and_then(|s| s.pr_cached_entry(repo, package_lower))
                 .and_then(|(body, checked)| {
                     let age_hours = checked.map(|t| ((crate::now_epoch() - t) / 3600.0).max(0.0));
-                    if let (Some(limit), Some(age)) = (max_age_hours, age_hours) {
-                        if age > limit {
-                            eprintln!(
-                                "pr-check: {package_id}: saved result is {age:.1}h old; refetching"
-                            );
-                            return None;
-                        }
+                    if let (Some(limit), Some(age)) = (max_age_hours, age_hours)
+                        && age > limit
+                    {
+                        eprintln!(
+                            "pr-check: {package_id}: saved result is {age:.1}h old; refetching"
+                        );
+                        return None;
                     }
                     let mut hits: Vec<PrHit> = parse_search_body(&body)
                         .iter()
@@ -388,7 +388,7 @@ pub fn package_prs(target_repo: &str, package_id: &str, token: Option<&str>) -> 
                 return Ok(hits);
             }
             Err(crate::http::Error::Status(code, response)) if code == 403 || code == 429 => {
-                let wait = crate::komac::rate_limit_wait(&response);
+                let wait = crate::planner::rate_limit_wait(&response);
                 eprintln!("  search rate limited ({code}), sleeping {wait}s");
                 std::thread::sleep(Duration::from_secs(wait));
                 last_error = Some(anyhow::anyhow!("search rate limited ({code})"));
@@ -424,7 +424,7 @@ pub fn graphql(query: &str, variables: serde_json::Value, token: &str) -> anyhow
                 return Ok(value.get("data").cloned().unwrap_or_default());
             }
             Err(crate::http::Error::Status(code, response)) if code == 403 || code == 429 || code >= 500 => {
-                let wait = crate::komac::rate_limit_wait(&response).min(120);
+                let wait = crate::planner::rate_limit_wait(&response).min(120);
                 eprintln!("  GraphQL {code}, waiting {wait}s");
                 std::thread::sleep(Duration::from_secs(wait));
                 last_error = Some(anyhow::anyhow!("GraphQL HTTP {code}"));

@@ -10,7 +10,7 @@ First release of the Rust tool, renamed from WinGetManifestGeneratorTool.
 
 ### Added
 - `index`, `sweep`, `plan`, `apply` pipeline: finds winget-pkgs packages
-  whose upstream has a newer release and turns the safe ones into komac
+  whose upstream has a newer release and turns the safe ones into update
   commands.
 - Sources: GitHub, GitLab, Gitea/Forgejo/Codeberg and SourceForge.
 - Zero-quota sweep from public release feeds and `git ls-remote`, with
@@ -24,7 +24,7 @@ First release of the Rust tool, renamed from WinGetManifestGeneratorTool.
   parallel checks with shared pacing.
 - `apply --status` to follow submitted PRs; `debug-csv` with an HTML page;
   `stats`, `vanity`, `health` and `probe`.
-- A 3-hourly GitHub Actions workflow that publishes checked komac commands
+- A 3-hourly GitHub Actions workflow that publishes checked update commands
   and never submits pull requests.
 - Release workflow publishing Windows and Linux binaries.
 

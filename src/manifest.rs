@@ -7,7 +7,7 @@
 //! installer type and scope, with root-level values applied as defaults the
 //! way WinGet applies them.
 
-use yaml_rust2::{Yaml, YamlLoader};
+use serde::Deserialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Installer {
@@ -26,15 +26,37 @@ impl Installer {
     }
 }
 
-/// Scalar as text: YAML may type `1.0` as a float or `true` as a bool.
-fn text(value: &Yaml) -> Option<String> {
-    let found = match value {
-        Yaml::String(text) | Yaml::Real(text) => text.clone(),
-        Yaml::Integer(number) => number.to_string(),
-        Yaml::Boolean(flag) => flag.to_string(),
-        _ => return None,
-    };
-    let trimmed = found.trim();
+#[derive(Deserialize)]
+struct RawManifest {
+    #[serde(rename = "InstallerType")]
+    installer_type: Option<String>,
+    #[serde(rename = "NestedInstallerType")]
+    nested_installer_type: Option<String>,
+    #[serde(rename = "Scope")]
+    scope: Option<String>,
+    #[serde(rename = "Installers")]
+    installers: Option<Vec<RawInstaller>>,
+}
+
+#[derive(Deserialize)]
+struct RawInstaller {
+    #[serde(rename = "InstallerUrl")]
+    url: Option<String>,
+    #[serde(rename = "InstallerSha256")]
+    sha256: Option<String>,
+    #[serde(rename = "Architecture")]
+    architecture: Option<String>,
+    #[serde(rename = "InstallerType")]
+    installer_type: Option<String>,
+    #[serde(rename = "NestedInstallerType")]
+    nested_installer_type: Option<String>,
+    #[serde(rename = "Scope")]
+    scope: Option<String>,
+}
+
+fn clean(value: Option<String>) -> Option<String> {
+    let text = value?;
+    let trimmed = text.trim();
     if trimmed.is_empty() {
         None
     } else {
@@ -42,39 +64,37 @@ fn text(value: &Yaml) -> Option<String> {
     }
 }
 
-fn lower(value: &Yaml) -> Option<String> {
-    text(value).map(|value| value.to_ascii_lowercase())
+fn lower(value: Option<String>) -> Option<String> {
+    clean(value).map(|value| value.to_ascii_lowercase())
 }
 
 /// Parse one installer manifest. Errors when the text is not valid YAML or
 /// has no `Installers` list, so the caller can fall back.
 pub fn parse(source: &str) -> Result<Vec<Installer>, String> {
     let source = source.trim_start_matches('\u{feff}');
-    let documents = YamlLoader::load_from_str(source).map_err(|error| error.to_string())?;
-    let root = documents.first().ok_or("empty document")?;
-    let list = root["Installers"]
-        .as_vec()
-        .ok_or("no Installers list")?;
+    let de = serde_yaml::Deserializer::from_str(source);
+    let root = RawManifest::deserialize(de).map_err(|error| error.to_string())?;
+    let list = root.installers.ok_or("no Installers list")?;
 
-    let root_type = lower(&root["InstallerType"]);
-    let root_nested = lower(&root["NestedInstallerType"]);
-    let root_scope = lower(&root["Scope"]);
+    let root_type = lower(root.installer_type);
+    let root_nested = lower(root.nested_installer_type);
+    let root_scope = lower(root.scope);
 
     let mut installers = Vec::new();
     for item in list {
-        let Some(url) = text(&item["InstallerUrl"]) else {
+        let Some(url) = clean(item.url) else {
             continue;
         };
         installers.push(Installer {
             url,
-            sha256: text(&item["InstallerSha256"])
+            sha256: clean(item.sha256)
                 .unwrap_or_default()
                 .to_ascii_uppercase(),
-            architecture: lower(&item["Architecture"]),
-            installer_type: lower(&item["InstallerType"]).or_else(|| root_type.clone()),
-            nested_installer_type: lower(&item["NestedInstallerType"])
+            architecture: lower(item.architecture),
+            installer_type: lower(item.installer_type).or_else(|| root_type.clone()),
+            nested_installer_type: lower(item.nested_installer_type)
                 .or_else(|| root_nested.clone()),
-            scope: lower(&item["Scope"]).or_else(|| root_scope.clone()),
+            scope: lower(item.scope).or_else(|| root_scope.clone()),
         });
     }
     Ok(installers)

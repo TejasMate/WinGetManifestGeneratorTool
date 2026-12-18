@@ -349,7 +349,7 @@ pub struct SweepRow {
     pub package_id: String,
     pub repo: String,
     pub winget_version: String,
-    /// Clean version for komac (`v` and generic prefixes removed).
+    /// Clean WinGet version (`v` and generic prefixes removed).
     pub upstream_version: String,
     /// The tag as upstream wrote it, for the release lookup.
     pub upstream_tag: String,
@@ -407,12 +407,12 @@ where
                             cached_ref.get(repo).and_then(|state| state.upstream.as_deref());
                         let mut outcome =
                             fetch_repo(repo, etag.as_deref(), prefer_atom, cached_upstream);
-                        if outcome.upstream.is_none() {
-                            if let Some(state) = cached_ref.get(repo) {
-                                outcome.upstream = state.upstream.clone();
-                                if outcome.source == "atom-cached" {
-                                    outcome.error = None;
-                                }
+                        if outcome.upstream.is_none()
+                            && let Some(state) = cached_ref.get(repo)
+                        {
+                            outcome.upstream = state.upstream.clone();
+                            if outcome.source == "atom-cached" {
+                                outcome.error = None;
                             }
                         }
                         outcome

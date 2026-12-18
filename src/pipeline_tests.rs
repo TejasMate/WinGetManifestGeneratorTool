@@ -3,7 +3,7 @@
 //! picking, debug CSV and plan code. No network is used.
 
 use crate::fetch::FetchOutcome;
-use crate::komac::{Candidate, PlanOptions, Release};
+use crate::planner::{Candidate, PlanOptions, Release};
 use crate::state::State;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -98,7 +98,7 @@ fn offline_pipeline_from_manifests_to_plan() {
     assert_eq!(stage("Baz.Done"), "up-to-date");
     assert_eq!(stage("Qux.Gone"), "fetch");
 
-    // 4. Plan with saved releases: asset matching and the version komac gets.
+    // 4. Plan with saved releases: asset matching and clean WinGet version.
     let candidates: Vec<Candidate> = ["Foo.App", "Foo.AppCli", "Sap.Line.17"]
         .iter()
         .map(|id| Candidate {
@@ -144,7 +144,7 @@ fn offline_pipeline_from_manifests_to_plan() {
         search_delay_ms: 0,
         ..Default::default()
     };
-    let (items, skipped, _new) = crate::komac::build_plan_with_options(
+    let (items, skipped, _new) = crate::planner::build_plan_with_options(
         &candidates,
         None,
         PlanOptions {

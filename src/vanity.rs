@@ -249,12 +249,11 @@ pub fn read_entries_report(
             .par_iter()
             .map(|(package_id, _version, path)| {
                 let key = file_key(path);
-                if use_cache {
-                    if let Some((size, mtime)) = file_stat(path) {
-                        if let Some(pairs) = match_cached(&cache_map, &key, size, mtime) {
-                            return (package_id.clone(), Some(pairs), None, Some((size, mtime)));
-                        }
-                    }
+                if use_cache
+                    && let Some((size, mtime)) = file_stat(path)
+                    && let Some(pairs) = match_cached(&cache_map, &key, size, mtime)
+                {
+                    return (package_id.clone(), Some(pairs), None, Some((size, mtime)));
                 }
                 match read_one(path) {
                     Ok(pairs) => (package_id.clone(), Some(pairs), None, None),
@@ -274,10 +273,10 @@ pub fn read_entries_report(
                 reused += 1;
             } else {
                 parsed += 1;
-                if let Some((size, mtime)) = file_stat(path) {
-                    if let Ok(text) = serde_json::to_string(&pairs) {
-                        cache_rows.push((key, size, mtime, text));
-                    }
+                if let Some((size, mtime)) = file_stat(path)
+                    && let Ok(text) = serde_json::to_string(&pairs)
+                {
+                    cache_rows.push((key, size, mtime, text));
                 }
             }
             entries.extend(pairs.into_iter().map(|(url, sha)| (package_id.clone(), version.clone(), url, sha)));
@@ -408,10 +407,10 @@ pub fn load_package_set(path: &Path) -> anyhow::Result<HashSet<String>> {
 /// Write scan rows as CSV. Called only when --output or legacy --out is given.
 pub fn write_scan_csv(rows: &[VanityRow], out: &Path) -> anyhow::Result<()> {
     write_via_temp(&out.to_path_buf(), |path| {
-    if let Some(parent) = out.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = out.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
     }
     let mut writer = csv::Writer::from_path(path)?;
     writer.write_record([

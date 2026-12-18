@@ -395,12 +395,13 @@ pub fn percent_decode(text: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            if let Ok(value) = u8::from_str_radix(&text[index + 1..index + 3], 16) {
-                out.push(value);
-                index += 3;
-                continue;
-            }
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let Ok(value) = u8::from_str_radix(&text[index + 1..index + 3], 16)
+        {
+            out.push(value);
+            index += 3;
+            continue;
         }
         out.push(bytes[index]);
         index += 1;
@@ -524,12 +525,12 @@ pub fn version_file_urls(installer_url: &str) -> Vec<String> {
 /// JSON is parsed first; otherwise the first `version:` line is used.
 /// Split out so tests need no network.
 pub fn parse_version_file(body: &str) -> Option<String> {
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(body) {
-        if let Some(version) = value.get("version").and_then(|v| v.as_str()) {
-            let version = version.trim();
-            if !version.is_empty() {
-                return Some(version.to_string());
-            }
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(body)
+        && let Some(version) = value.get("version").and_then(|v| v.as_str())
+    {
+        let version = version.trim();
+        if !version.is_empty() {
+            return Some(version.to_string());
         }
     }
     for line in body.lines() {

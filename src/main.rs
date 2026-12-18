@@ -17,7 +17,8 @@ mod fetch;
 mod filelist;
 mod http;
 mod index;
-mod komac;
+mod planner;
+mod engine;
 mod manifest;
 mod patterns;
 mod prcheck;
@@ -140,13 +141,51 @@ fn kill_child_tree(child: &std::process::Child) {
 #[cfg(not(windows))]
 fn kill_child_tree(_child: &std::process::Child) {}
 
+const TOP_LEVEL_GROUPED_COMMANDS: &str = "\
+Package & Manifest Commands:
+  new             Create a new package from scratch
+  update          Add a version to a pre-existing package
+  remove          Remove a version from the upstream repository
+  submit          Submit local manifest files to the upstream repository
+  show            Output the manifests for a given package and version
+  list            Lists all versions for a given package [alias: list-versions]
+  analyze         Analyzes a file and outputs information about it [alias: analyse]
+  sync            Merges upstream changes into your fork [aliases: sync-fork, merge-upstream]
+  cleanup         Delete merged or closed PR branches from your fork [alias: clean]
+  token           Manage the stored GitHub access token
+  complete        Outputs an autocompletion script for the given shell [alias: autocomplete]
+
+Automated Update Pipeline:
+  index           Build or refresh the local winget-pkgs package index
+  sweep           Sweep upstream versions and emit packages that are behind
+  plan            Check sweep results and write update commands (never submits)
+  apply           Generate manifests and submit PRs for checked plan items (dry run unless --yes)
+  dead-urls       Track dead installer URLs and optionally remove dead versions (--apply)
+  coverage        Classify packages by who updates them from merged PR history
+
+Diagnostics, Rules & Maintenance:
+  health          Check database, repo path and cache stamps before a long run
+  stats           Counts and timings of recent sweep and plan runs
+  probe           Diagnose the feed and git sources for one repository
+  version-cmp     Compare two versions using WinGet's ordering
+  rules-check     Test source rules and report found versions and URL reachability
+  import-rules    Convert JSON or TypeScript shard definitions into TOML source rules
+  tags            Fetch all repository tags via git ls-remote for tag-pattern learning
+  vanity          Find duplicate installer URLs with different hashes across versions
+  debug-csv       Export a one-row-per-package diagnostic CSV (and optional HTML viewer)
+  recheck-plan    Re-check a removal plan against the current tree and GitHub
+  removal-script  Write a local dry-run removal command script
+  help            Print this message or the help of the given subcommand(s)";
+
 #[derive(Parser)]
 #[command(
     name = "pkgscout",
     version,
-    about = "Zero-quota upstream fetcher for winget-pkgs"
+    about = "Zero-quota upstream fetcher and manifest engine for winget-pkgs",
+    before_help = TOP_LEVEL_GROUPED_COMMANDS,
+    help_template = "{about-with-newline}\n{usage-heading} {usage}\n\n{before-help}\n\nOptions:\n{options}{after-help}"
 )]
-struct Cli {
+pub(crate) struct Cli {
     /// Settings file. Default: pkgscout.toml in the current folder, if present
     #[arg(long, global = true)]
     config: Option<PathBuf>,
@@ -154,6 +193,14 @@ struct Cli {
     /// default under CI=true, where the clone is always fresh)
     #[arg(long, global = true)]
     no_untracked: bool,
+    /// Upstream GitHub repository to read manifests from and open PRs against
+    #[arg(
+        long,
+        global = true,
+        env = "PKGSCOUT_REPOSITORY",
+        value_name = "OWNER/NAME"
+    )]
+    repository: Option<engine::github::Repository>,
     #[command(subcommand)]
     command: Command,
 }
@@ -245,12 +292,12 @@ enum Command {
         force_extra: bool,
     },
 
-    /// Check sweep results and write komac commands (never submits)
+    /// Check sweep results and write update commands (never submits)
     Plan(commands::plan::PlanArgs),
 
     /// Find duplicate installer URLs with different hashes across versions
     Vanity(commands::vanity::VanityArgs),
-    /// Run komac for each checked plan item (dry run unless --yes)
+    /// Generate manifests and submit PRs for checked plan items (dry run unless --yes)
     Apply(commands::apply::ApplyArgs),
 
     /// Convert package definitions (TypeScript `defineShard({...})` or
@@ -325,6 +372,9 @@ enum Command {
         /// How many runs to show
         #[arg(long, default_value_t = 8)]
         last: usize,
+        /// Emit structured JSON to stdout
+        #[arg(long)]
+        json: bool,
     },
 
     /// One CSV row per WinGet package with every stage's result (no network;
@@ -336,7 +386,7 @@ enum Command {
         db: Option<PathBuf>,
         #[arg(long, default_value = "data/debug_all_packages.csv")]
         output: PathBuf,
-        /// Folder with komac_plan.json / komac_skipped.csv to merge, if present
+        /// Folder with plan.json / skipped.csv to merge, if present
         #[arg(long, default_value = "data")]
         plan_dir: PathBuf,
         /// Also write a searchable HTML page of the same rows
@@ -352,6 +402,9 @@ enum Command {
         /// State database. Default: `db` in the config file, else data/upstream_state.db
         #[arg(long)]
         db: Option<PathBuf>,
+        /// Emit structured JSON to stdout
+        #[arg(long)]
+        json: bool,
     },
 
     /// Re-check a removal plan against the current tree and GitHub
@@ -387,6 +440,9 @@ enum Command {
         #[arg(long)]
         repo_root: Option<PathBuf>,
     },
+
+    #[command(flatten)]
+    Engine(Box<engine::commands::Commands>),
 }
 
 fn vanity_file_output(out: &Option<PathBuf>, output: &Option<PathBuf>) -> Option<PathBuf> {
@@ -394,10 +450,10 @@ fn vanity_file_output(out: &Option<PathBuf>, output: &Option<PathBuf>) -> Option
 }
 
 fn ensure_parent(path: &Path) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
     }
     Ok(())
 }
@@ -427,10 +483,10 @@ fn write_proof_note(path: &Path, extra: serde_json::Value) {
         "generated_at": now_iso(),
         "output": path.display().to_string(),
     });
-    if let serde_json::Value::Object(map) = extra {
-        if let serde_json::Value::Object(target) = &mut data {
-            target.extend(map);
-        }
+    if let serde_json::Value::Object(map) = extra
+        && let serde_json::Value::Object(target) = &mut data
+    {
+        target.extend(map);
     }
     let note_path = {
         let mut text = path.as_os_str().to_os_string();
@@ -645,9 +701,9 @@ fn load_index(
 /// Newest manifest version and installer entries for each candidate,
 /// keyed by lower-case package identifier.
 fn current_manifests_for(
-    candidates: &[komac::Candidate],
+    candidates: &[planner::Candidate],
     repo_root: &Path,
-) -> HashMap<String, komac::CurrentManifest> {
+) -> HashMap<String, planner::CurrentManifest> {
     let wanted: std::collections::HashSet<String> = candidates
         .iter()
         .map(|candidate| candidate.package_id.to_ascii_lowercase())
@@ -687,12 +743,89 @@ fn split_list(value: &Option<String>) -> Vec<String> {
         .collect()
 }
 
-fn main() -> Result<()> {
-    let cli = Cli::parse();
+fn setup_logging() {
+    use tracing::metadata::LevelFilter;
+    use tracing_subscriber::{filter, layer::SubscriberExt, util::SubscriberInitExt};
+
+    let targets = filter::Targets::new()
+        .with_default(LevelFilter::WARN)
+        .with_target("pkgscout::engine", LevelFilter::INFO);
+    let _ = tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(std::io::stderr)
+                .with_target(cfg!(debug_assertions))
+                .without_time(),
+        )
+        .with(targets)
+        .try_init();
+}
+
+fn install_broken_pipe_panic_guard() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = info.to_string();
+        if msg.contains("Broken pipe") || msg.contains("os error 32") {
+            std::process::exit(0);
+        }
+        prev(info);
+    }));
+}
+
+fn is_broken_pipe(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io_err| io_err.kind() == std::io::ErrorKind::BrokenPipe)
+    })
+}
+
+fn main() -> std::process::ExitCode {
+    let _ = color_eyre::config::HookBuilder::default()
+        .display_env_section(false)
+        .install();
+    install_broken_pipe_panic_guard();
+    setup_logging();
+
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err) => {
+            let _ = err.print();
+            let code = u8::try_from(err.exit_code()).unwrap_or(1);
+            return std::process::ExitCode::from(code);
+        }
+    };
+
+    let outcome = run_cli(cli);
+    engine::token::TokenManager::unset_default_store();
+    match outcome {
+        Ok(code) => std::process::ExitCode::from(code),
+        Err(err) if is_broken_pipe(&err) => std::process::ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("Error: {err:?}");
+            std::process::ExitCode::from(1)
+        }
+    }
+}
+
+fn run_cli(cli: Cli) -> Result<u8> {
     let loaded = config::Config::load(cli.config.as_deref())?;
+    let upstream_repo = cli.repository.unwrap_or_else(|| {
+        loaded
+            .target_repo
+            .parse::<engine::github::Repository>()
+            .unwrap_or(engine::github::Repository::WINGET_PKGS)
+    });
+    engine::github::set_upstream(upstream_repo);
     let _ = CONFIG.set(loaded);
     filelist::set_skip_untracked(cli.no_untracked);
-    match cli.command {
+    let mut exit_code = 0u8;
+    dispatch_command(cli.command, &mut exit_code)?;
+    Ok(exit_code)
+}
+
+fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
+    match command {
         Command::VersionCmp { left, right } => {
             let ordering = version::compare_versions(&left, &right);
             println!("{:?}", ordering);
@@ -839,8 +972,28 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
-        Command::Stats { db, last } => {
+        Command::Stats { db, last, json } => {
             let state = State::open(&db_path(db))?;
+            if json {
+                let sweep_runs: Vec<serde_json::Value> = state
+                    .recent_runs("sweep", last)
+                    .into_iter()
+                    .map(|(at, stats)| serde_json::json!({ "run_at": at, "stats": stats }))
+                    .collect();
+                let plan_runs: Vec<serde_json::Value> = state
+                    .recent_runs("plan", last)
+                    .into_iter()
+                    .map(|(at, stats)| serde_json::json!({ "run_at": at, "stats": stats }))
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "sweep": sweep_runs,
+                        "plan": plan_runs,
+                    }))?
+                );
+                return Ok(());
+            }
             for (kind, columns) in [
                 ("sweep", ["repos", "fetched", "behind", "new", "filtered", "pattern_review", "failed", "seconds"].as_slice()),
                 ("plan", ["candidates", "planned", "new", "skipped", "deferred", "seconds"].as_slice()),
@@ -882,15 +1035,21 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::Health { repo_root, db } => commands::checks::cmd_health(root(repo_root), db_path(db)),
+        Command::Health { repo_root, db, json } => commands::checks::cmd_health(root(repo_root), db_path(db), json),
         Command::RecheckPlan { plan, repo_root, db, output, pr_cache, pr_force, pr_max_age_hours } => {
             commands::checks::cmd_recheck_plan(plan, root(repo_root), db_path(db), output, pr_cache, pr_force, pr_max_age_hours)
         }
         Command::RemovalScript { plan, output, repo_root } => {
             commands::checks::cmd_removal_script(plan, output, root(repo_root))
         }
-        Command::Apply(args) => commands::apply::run(args),
-        Command::DeadUrls(args) => commands::deadurls::run(args),
+        Command::Apply(args) => {
+            *exit_code = commands::apply::run(args)?;
+            Ok(())
+        }
+        Command::DeadUrls(args) => {
+            *exit_code = commands::deadurls::run(args)?;
+            Ok(())
+        }
         Command::Coverage { db, offline, out } => {
             let config = settings();
             let state = State::open(&db_path(db))?;
@@ -1070,6 +1229,14 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::Engine(command) => {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .context("starting async runtime for manifest engine command")?;
+            let result = runtime.block_on(command.run());
+            result.map_err(|err| anyhow::anyhow!("{err:?}"))
+        }
     }
 }
 
@@ -1105,5 +1272,83 @@ mod timeout_tests {
             .expect("git --version must finish fast");
         assert!(output.status.success());
         assert!(String::from_utf8_lossy(&output.stdout).contains("git version"));
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use clap::CommandFactory;
+
+    use super::Cli;
+
+    #[test]
+    fn github_token_env_values_are_hidden_in_help() {
+        fn assert_github_token_env_is_hidden(command: &clap::Command) {
+            for arg in command.get_arguments() {
+                if arg
+                    .get_env()
+                    .and_then(|env| env.to_str())
+                    .is_some_and(|env| env.to_ascii_lowercase().contains("token"))
+                {
+                    assert!(
+                        arg.is_hide_env_values_set(),
+                        "command {:?} arg {:?} exposes token values in help",
+                        command.get_name(),
+                        arg.get_id()
+                    );
+                }
+            }
+
+            for subcommand in command.get_subcommands() {
+                assert_github_token_env_is_hidden(subcommand);
+            }
+        }
+
+        let command = Cli::command();
+        assert_github_token_env_is_hidden(&command);
+    }
+
+    #[test]
+    fn integrated_engine_subcommands_are_top_level() {
+        let command = Cli::command();
+        let names: std::collections::HashSet<&str> =
+            command.get_subcommands().map(|c| c.get_name()).collect();
+        for expected in [
+            "apply",
+            "plan",
+            "update",
+            "new",
+            "submit",
+            "remove",
+            "cleanup",
+            "token",
+            "list",
+            "show",
+            "sync",
+            "complete",
+            "analyze",
+            "remove-dead-versions",
+        ] {
+            assert!(names.contains(expected), "missing subcommand {expected}");
+        }
+    }
+
+    #[test]
+    fn grouped_help_lists_every_visible_subcommand() {
+        let mut cmd = Cli::command();
+        let help = cmd.render_help().to_string();
+        assert!(help.contains("Package & Manifest Commands:"));
+        assert!(help.contains("Automated Update Pipeline:"));
+        assert!(help.contains("Diagnostics, Rules & Maintenance:"));
+        for sub in cmd.get_subcommands() {
+            if !sub.is_hide_set() {
+                let needle = format!("  {} ", sub.get_name());
+                assert!(
+                    help.contains(&needle),
+                    "visible subcommand {:?} missing from grouped help output",
+                    sub.get_name()
+                );
+            }
+        }
     }
 }

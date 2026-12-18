@@ -29,8 +29,8 @@
 //! reason = "publisher submits updates itself"
 //!
 //! [apply]
-//! pause_seconds = 0            # wait between komac submissions
-//! retries = 2                  # extra tries after a temporary komac failure
+//! pause_seconds = 0            # wait between PR submissions
+//! retries = 2                  # extra tries after a temporary failure
 //! retry_wait_seconds = 30      # first wait; doubles for each later try
 //! ```
 
@@ -47,7 +47,7 @@ pub struct Config {
     pub db: PathBuf,
     pub token_env: String,
     pub target_repo: String,
-    /// Your GitHub login (the account komac submits with). Used to tell
+    /// Your GitHub login (the account submitting PRs). Used to tell
     /// your PRs from others'. The PKGSCOUT_MY_LOGIN variable wins.
     pub my_login: Option<String>,
     pub plan: PlanConfig,
@@ -144,7 +144,7 @@ pub struct PlanConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct ApplyConfig {
     pub pause_seconds: u64,
-    /// Extra tries when komac fails for a temporary reason (network,
+    /// Extra tries after a temporary failure (network,
     /// rate limit, server error). 0 turns retries off.
     pub retries: u32,
     /// Wait before the first retry; doubles for each later one.
@@ -276,12 +276,26 @@ impl Config {
         Ok(toml::from_str(text)?)
     }
 
-    /// The GitHub token from the configured variable, if set and not blank.
+    /// The GitHub token from the configured environment variable, falling back
+    /// to the OS credential store (`pkgscout token update`) outside `CI=true`.
     pub fn token(&self) -> Option<String> {
-        std::env::var(&self.token_env)
-            .ok()
-            .filter(|value| !value.trim().is_empty())
+        let from_env = std::env::var(&self.token_env).ok();
+        #[cfg(not(test))]
+        let fallback = crate::engine::token::TokenManager::stored_token;
+        #[cfg(test)]
+        let fallback = || None;
+        resolve_token(from_env, fallback)
     }
+}
+
+fn resolve_token<F>(from_env: Option<String>, keyring_fallback: F) -> Option<String>
+where
+    F: FnOnce() -> Option<String>,
+{
+    if let Some(value) = from_env.filter(|value| !value.trim().is_empty()) {
+        return Some(value);
+    }
+    keyring_fallback().filter(|value| !value.trim().is_empty())
 }
 
 #[cfg(test)]
@@ -327,5 +341,22 @@ mod tests {
     #[test]
     fn unknown_key_is_an_error() {
         assert!(Config::parse("repo_rot = \"x\"").is_err());
+    }
+
+    #[test]
+    fn token_prefers_env_and_falls_back_to_keyring() {
+        assert_eq!(
+            resolve_token(Some("ghp_env".into()), || Some("ghp_keyring".into())).as_deref(),
+            Some("ghp_env")
+        );
+        assert_eq!(
+            resolve_token(Some("   ".into()), || Some("ghp_keyring".into())).as_deref(),
+            Some("ghp_keyring")
+        );
+        assert_eq!(
+            resolve_token(None, || Some("ghp_keyring".into())).as_deref(),
+            Some("ghp_keyring")
+        );
+        assert_eq!(resolve_token(None, || None), None);
     }
 }

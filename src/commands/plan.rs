@@ -1,4 +1,4 @@
-//! `plan`: turn sweep results into komac commands after the shared candidate checks.
+//! `plan`: turn sweep results into update commands after the shared candidate checks.
 
 use crate::*;
 
@@ -51,7 +51,7 @@ pub fn run(args: PlanArgs) -> Result<()> {
         let repo_root = root(repo_root);
         let config = settings();
         let token_env = token_env.unwrap_or_else(|| config.token_env.clone());
-        let candidates = komac::read_candidates(&csv)?;
+        let candidates = planner::read_candidates(&csv)?;
         let token = std::env::var(&token_env)
             .ok()
             .filter(|value| !value.trim().is_empty());
@@ -62,7 +62,7 @@ pub fn run(args: PlanArgs) -> Result<()> {
         }
         if !urls {
             eprintln!(
-                "warning: without --urls the commands have no installer URLs; komac update needs --urls, so apply will skip them"
+                "warning: without --urls the commands have no installer URLs; update needs --urls, so apply will skip them"
             );
         }
         // Saved results only matter when URLs are resolved.
@@ -74,7 +74,7 @@ pub fn run(args: PlanArgs) -> Result<()> {
                     .iter()
                     .map(|candidate| candidate.package_id.to_ascii_lowercase())
                     .collect();
-                let from_index: HashMap<String, komac::CurrentManifest> = state
+                let from_index: HashMap<String, planner::CurrentManifest> = state
                     .cached_index()?
                     .into_iter()
                     .filter(|package| wanted.contains(&package.package_id.to_ascii_lowercase()))
@@ -119,10 +119,10 @@ pub fn run(args: PlanArgs) -> Result<()> {
             plan_settings.min_release_age_hours = hours;
         }
         let plan_started = std::time::Instant::now();
-        let (items, skipped, new_items) = komac::build_plan_with_options(
+        let (items, skipped, new_items) = planner::build_plan_with_options(
             &candidates,
             token.as_deref(),
-            komac::PlanOptions {
+            planner::PlanOptions {
                 resolve_urls: urls,
                 limit,
                 allow_vanity,
@@ -141,9 +141,9 @@ pub fn run(args: PlanArgs) -> Result<()> {
             },
             cache.as_ref(),
         );
-        let (json_path, text_path) = komac::write_plan(&items, &out)?;
-        let skipped_path = komac::write_skipped(&skipped, &out)?;
-        let new_path = komac::write_new(&new_items, &out)?;
+        let (json_path, text_path) = planner::write_plan(&items, &out)?;
+        let skipped_path = planner::write_skipped(&skipped, &out)?;
+        let new_path = planner::write_new(&new_items, &out)?;
         if let Some(state) = &cache {
             let deferred = skipped.iter().filter(|row| row.reason.starts_with("deferred")).count();
             let _ = state.record_run(
