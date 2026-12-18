@@ -81,8 +81,9 @@ the same file name in different folders stay apart.
   newer, the same, failed, or names files that do not exist.
 
 Other commands: `vanity` (same installer URL with different hashes across
-versions; `--removal-plan <csv> --verify-live` keeps only old versions whose
-shared file now matches the newest version), `recheck-plan`, `removal-script`, `health`, `probe <owner/repo>`,
+versions; `--removal-plan <csv>` downloads each shared file and keeps only old
+versions whose file now matches the newest version; `--skip-live-check` skips
+that check, and `--live-limit N` checks only the first N rows), `recheck-plan`, `removal-script`, `health`, `probe <owner/repo>`,
 `version-cmp <a> <b>`.
 
 ## Debug CSV

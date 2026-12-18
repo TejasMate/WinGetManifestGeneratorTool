@@ -7,12 +7,17 @@ pub struct VanityArgs {
     /// winget-pkgs clone. Default: `repo_root` in the config file, else ../winget-pkgs
     #[arg(long)]
     pub repo_root: Option<PathBuf>,
-    /// With --removal-plan: download each shared file and keep only rows
-    /// where the live file matches the newest version. Held rows go to
-    /// <plan>.held.csv with the reason.
-    #[arg(long)]
+    /// Kept so older commands still work: the live check is now the default.
+    #[arg(long, hide = true, conflicts_with = "skip_live_check")]
     pub verify_live: bool,
-    /// With --verify-live: check at most N rows (the rest are held)
+    /// With --removal-plan: do not download the shared files. The plan then
+    /// only reflects the manifests and can list versions that still work.
+    /// Without this flag each file is downloaded and only rows where the live
+    /// file matches the newest version are kept; held rows go to
+    /// <plan>.held.csv with the reason.
+    #[arg(long, conflicts_with = "live_limit")]
+    pub skip_live_check: bool,
+    /// Check the live file for at most N rows (the rest are held)
     #[arg(long)]
     pub live_limit: Option<usize>,
     /// Legacy CSV file path. No file is written when neither --out nor
@@ -58,7 +63,7 @@ pub struct VanityArgs {
 }
 
 pub fn run(args: VanityArgs) -> Result<()> {
-    let VanityArgs { repo_root, verify_live, live_limit, out, output, db, removal_plan, cross_package, unversioned, pr_check, pr_check_limit, pr_check_csv, force_scan, pr_cache, pr_force, pr_max_age_hours } = args;
+    let VanityArgs { repo_root, verify_live: _, skip_live_check, live_limit, out, output, db, removal_plan, cross_package, unversioned, pr_check, pr_check_limit, pr_check_csv, force_scan, pr_cache, pr_force, pr_max_age_hours } = args;
         let (repo_root, db) = (root(repo_root), db_path(db));
         let started = std::time::Instant::now();
         if let (Some(path), Some(csv_path)) = (&pr_check, &pr_check_csv) {
@@ -206,7 +211,11 @@ pub fn run(args: VanityArgs) -> Result<()> {
             if let Some(path) = &removal_plan {
                 ensure_parent(path)?;
                 let mut rows = vanity::removal_plan(entries.clone());
-                if verify_live {
+                if skip_live_check {
+                    eprintln!(
+                        "warning: --skip-live-check: the plan was not compared with the live files and can list versions that still work"
+                    );
+                } else {
                     let (safe, held) = vanity::verify_live(rows, &entries, live_limit);
                     let held_path = path.with_extension("held.csv");
                     write_removal_csv(&held_path, &held)?;
