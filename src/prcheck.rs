@@ -71,7 +71,7 @@ fn contains_version_token(title_lower: &str, version_lower: &str) -> bool {
 /// True when the title is a removal PR for this package and version.
 pub fn is_removal_pr(title: &str, package_id: &str, version: &str) -> bool {
     let lower = title.to_ascii_lowercase();
-    if !lower.contains(&package_id.to_ascii_lowercase()) {
+    if !contains_id_token(&lower, &package_id.to_ascii_lowercase()) {
         return false;
     }
     if !contains_version_token(&lower, &version.to_ascii_lowercase()) {
@@ -82,13 +82,20 @@ pub fn is_removal_pr(title: &str, package_id: &str, version: &str) -> bool {
         .any(|word| lower.contains(word))
 }
 
-pub fn parse_search_body(body: &str) -> Vec<serde_json::Value> {
-    let value: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+/// The items of a search answer. A body that is not a search answer, or one
+/// GitHub marks as incomplete, is an error: reading it as "no PRs" would make
+/// a failed search look like a package nobody has touched.
+pub fn parse_search_body(body: &str) -> anyhow::Result<Vec<serde_json::Value>> {
+    let value: serde_json::Value = serde_json::from_str(body)
+        .map_err(|error| anyhow::anyhow!("search answer is not JSON ({error})"))?;
+    if value.get("incomplete_results").and_then(|flag| flag.as_bool()) == Some(true) {
+        anyhow::bail!("search answer is incomplete (GitHub timed out)");
+    }
     value
         .get("items")
         .and_then(|items| items.as_array())
         .cloned()
-        .unwrap_or_default()
+        .ok_or_else(|| anyhow::anyhow!("search answer has no items"))
 }
 
 fn hit_from_item(item: &serde_json::Value) -> Option<PrHit> {
@@ -207,10 +214,8 @@ pub fn check_rows_cached(
                         );
                         return None;
                     }
-                    let mut hits: Vec<PrHit> = parse_search_body(&body)
-                        .iter()
-                        .filter_map(hit_from_item)
-                        .collect();
+                    let items = parse_search_body(&body).ok()?;
+                    let mut hits: Vec<PrHit> = items.iter().filter_map(hit_from_item).collect();
                     hits.sort_by_key(|hit| hit.number);
                     hits.dedup_by_key(|hit| hit.number);
                     Some((hits, age_hours))
@@ -297,31 +302,69 @@ fn fetch_with_retry(
     Err(last_error.unwrap())
 }
 
+/// Search results are read at most this many pages deep (100 PRs a page).
+const MAX_SEARCH_PAGES: u32 = 3;
+
+/// One search request, waiting out rate limits. Returns the raw body.
+fn search_page(url: &str, token: Option<&str>) -> anyhow::Result<String> {
+    let token = token.filter(|value| !value.trim().is_empty());
+    let mut last_error = None;
+    for attempt in 0..3u32 {
+        let mut request = crate::http::get(url)
+            .set("User-Agent", USER_AGENT)
+            .set("Accept", "application/vnd.github+json")
+            .timeout(Duration::from_secs(30));
+        if let Some(token) = token {
+            request = request.set("Authorization", &format!("Bearer {token}"));
+        }
+        let outcome = request.call();
+        // The search API allows 30 requests a minute with a token and 10
+        // without: keep under that so a long list does not run into 403s.
+        std::thread::sleep(Duration::from_millis(if token.is_some() { 2100 } else { 6500 }));
+        match outcome {
+            Ok(response) => return Ok(response.into_string()?),
+            Err(crate::http::Error::Status(code, response)) if code == 403 || code == 429 => {
+                let wait = crate::planner::rate_limit_wait(&response);
+                eprintln!("  search rate limited ({code}), sleeping {wait}s");
+                std::thread::sleep(Duration::from_secs(wait));
+                last_error = Some(anyhow::anyhow!("search rate limited ({code})"));
+            }
+            Err(error) => {
+                last_error = Some(anyhow::anyhow!("{error}"));
+                std::thread::sleep(Duration::from_millis(1000 * u64::from(attempt + 1)));
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("search failed")))
+}
+
 fn search_package_titles(
     repo: &str,
     package_id: &str,
     token: Option<&str>,
 ) -> anyhow::Result<(Vec<PrHit>, String)> {
-    // Version filter is done by the caller; fetch all title matches.
+    // Version filter is done by the caller; fetch all title matches, newest first,
+    // reading further pages while a page is full.
     let query = format!(r#"repo:{repo} is:pr "{package_id}" in:title"#);
-    let url = format!(
-        "https://api.github.com/search/issues?q={}&per_page=100",
-        percent_encode(&query)
-    );
-    let mut request = crate::http::get(&url)
-        .set("User-Agent", USER_AGENT)
-        .set("Accept", "application/vnd.github+json")
-        .timeout(Duration::from_secs(30));
-    if let Some(token) = token.filter(|value| !value.trim().is_empty()) {
-        request = request.set("Authorization", &format!("Bearer {token}"));
+    let mut items: Vec<serde_json::Value> = Vec::new();
+    for page in 1..=MAX_SEARCH_PAGES {
+        let url = format!(
+            "https://api.github.com/search/issues?q={}&sort=created&order=desc&per_page=100&page={page}",
+            percent_encode(&query)
+        );
+        let body = search_page(&url, token)?;
+        let page_items = parse_search_body(&body)?;
+        let full = page_items.len() >= 100;
+        items.extend(page_items);
+        if !full {
+            break;
+        }
     }
-    let body = request.call()?.into_string()?;
-    let mut hits: Vec<PrHit> = parse_search_body(&body)
-        .iter()
-        .filter_map(hit_from_item)
-        .collect();
+    let mut hits: Vec<PrHit> = items.iter().filter_map(hit_from_item).collect();
     hits.sort_by_key(|hit| hit.number);
     hits.dedup_by_key(|hit| hit.number);
+    // Keep the merged answer in the form the saved-result reader expects.
+    let body = serde_json::json!({ "items": items }).to_string();
     Ok((hits, body))
 }
 
@@ -811,11 +854,26 @@ mod tests {
     #[test]
     fn parses_search_items() {
         let body = r#"{"items":[{"number":496369,"title":"Automatic deletion of AAAInternetPublishing.WTFast 5.6.3.0","state":"open","html_url":"https://github.com/microsoft/winget-pkgs/pull/496369","user":{"login":"wingetbot"},"pull_request":{"merged_at":null}},{"number":503090,"title":"Remove version: AAAInternetPublishing.WTFast version 5.6.3.0","state":"closed","html_url":"https://github.com/microsoft/winget-pkgs/pull/503090","user":{"login":"TejasMate"},"pull_request":{"merged_at":"2026-12-11T00:00:00Z"}}]}"#;
-        let items = parse_search_body(body);
+        let items = parse_search_body(body).unwrap();
         let hits: Vec<PrHit> = items.iter().filter_map(hit_from_item).collect();
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].status(), "open");
         assert_eq!(hits[1].status(), "merged");
         assert_eq!(overall_status(&hits), "open");
+    }
+
+    #[test]
+    fn removal_match_needs_the_whole_identifier() {
+        assert!(!is_removal_pr("Remove version: Foo.BarBaz version 1.0", "Foo.Bar", "1.0"));
+        assert!(!is_removal_pr("Remove version: Foo.Bar.Beta version 1.0", "Foo.Bar", "1.0"));
+        assert!(is_removal_pr("Remove version: Foo.Bar version 1.0", "Foo.Bar", "1.0"));
+    }
+
+    #[test]
+    fn a_bad_search_answer_is_an_error_not_no_prs() {
+        assert!(parse_search_body("<html>rate limited</html>").is_err());
+        assert!(parse_search_body(r#"{"message":"Validation Failed"}"#).is_err());
+        assert!(parse_search_body(r#"{"incomplete_results":true,"items":[]}"#).is_err());
+        assert_eq!(parse_search_body(r#"{"incomplete_results":false,"items":[]}"#).unwrap().len(), 0);
     }
 }
