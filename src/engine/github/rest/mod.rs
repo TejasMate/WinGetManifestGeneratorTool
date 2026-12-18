@@ -1,4 +1,5 @@
 mod compare_commits;
+mod contents;
 mod error;
 mod merge_upstream;
 mod transport;

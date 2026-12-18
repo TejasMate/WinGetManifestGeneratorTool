@@ -175,10 +175,20 @@ impl UpdateVersion {
         })
     }
 
-    async fn prepare_manifests(&mut self, github: &GitHub) -> Result<Option<PreparedUpdate>> {
-        let mut package = github
-            .get_versioned_package(&self.identifier, &self.version)
-            .await?;
+    async fn prepare_manifests(
+        &mut self,
+        github: &GitHub,
+        anonymous: bool,
+    ) -> Result<Option<PreparedUpdate>> {
+        let mut package = if anonymous {
+            github
+                .get_versioned_package_public(&self.identifier, &self.version)
+                .await?
+        } else {
+            github
+                .get_versioned_package(&self.identifier, &self.version)
+                .await?
+        };
 
         println!(
             "Latest version of {}: {}",
@@ -196,7 +206,13 @@ impl UpdateVersion {
 
         let downloader = Downloader::new_with_concurrent(self.concurrent_downloads)?;
         let (mut github_values, mut files) = try_join!(
-            self.fetch_github_values(github).map_err(Error::new),
+            async {
+                if anonymous {
+                    Ok(None)
+                } else {
+                    self.fetch_github_values(github).map_err(Error::new).await
+                }
+            },
             downloader.download(self.urls.iter().cloned()),
         )?;
 
@@ -316,7 +332,7 @@ impl UpdateVersion {
 
     /// Downloads installers, generates manifests, and writes them to `self.output` if set.
     pub async fn prepare(&mut self, github: &GitHub) -> Result<PreparedUpdate> {
-        let Some(mut prepared) = self.prepare_manifests(github).await? else {
+        let Some(mut prepared) = self.prepare_manifests(github, false).await? else {
             bail!(
                 "existing pull request found for {} {}",
                 self.identifier,
@@ -355,10 +371,26 @@ impl UpdateVersion {
     }
 
     pub async fn run(mut self) -> Result<()> {
-        let token_manager = TokenManager::handle(self.token.take()).await?;
-        let github = GitHub::new(&token_manager)?;
+        // A dry run only reads public data, so it works without a token. A token still gives
+        // GitHub release details and a higher rate limit, so use one when it is available.
+        let token = if self.dry_run && self.token.is_none() {
+            TokenManager::stored_token().map(|token| secrecy::SecretString::new(token.into_boxed_str()))
+        } else {
+            self.token.take()
+        };
+        let anonymous = self.dry_run && token.is_none();
 
-        let Some(mut prepared) = self.prepare_manifests(&github).await? else {
+        let github = if anonymous {
+            eprintln!(
+                "No GitHub token found. Running the dry run without one: release details from GitHub are skipped and the rate limit is lower."
+            );
+            GitHub::with_optional_token(None)?
+        } else {
+            let token_manager = TokenManager::handle(token).await?;
+            GitHub::new(&token_manager)?
+        };
+
+        let Some(mut prepared) = self.prepare_manifests(&github, anonymous).await? else {
             return Ok(());
         };
 

@@ -86,6 +86,28 @@ impl GitHub {
             .await?
             .collect::<Vec<_>>();
 
+        Self::manifests_from_files(identifier, &full_package_path, content)
+    }
+
+    /// Like [`Self::get_manifests`], but reads through public endpoints so no token is needed.
+    pub async fn get_manifests_public(
+        &self,
+        identifier: &PackageIdentifier,
+        latest_version: &PackageVersion,
+    ) -> Result<Manifests, GitHubError> {
+        let full_package_path = PackagePath::new(identifier, Some(latest_version), None);
+        let content = self
+            .get_directory_texts_public(upstream().owner(), upstream().name(), &full_package_path)
+            .await?;
+
+        Self::manifests_from_files(identifier, &full_package_path, content)
+    }
+
+    fn manifests_from_files(
+        identifier: &PackageIdentifier,
+        full_package_path: &PackagePath,
+        content: Vec<GitHubFile>,
+    ) -> Result<Manifests, GitHubError> {
         let version_manifest = content
             .iter()
             .find(|file| is_manifest_file::<VersionManifest>(&file.name, identifier, None))

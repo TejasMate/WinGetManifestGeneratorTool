@@ -153,6 +153,28 @@ impl GitHub {
         })
     }
 
+    /// Fetches a [Package] using only public endpoints, so no token is needed. The existing pull
+    /// request is not looked up, as that needs authentication.
+    pub async fn get_versioned_package_public<'identifier, 'version>(
+        &self,
+        identifier: &'identifier PackageIdentifier,
+        version: &'version PackageVersion,
+    ) -> Result<Package<'identifier, 'version, Versioned>, GitHubError> {
+        let versions = self.get_versions(identifier).await?;
+
+        Ok(Package {
+            identifier,
+            version,
+            manifests: if let Some(version) = versions.last() {
+                Some(self.get_manifests_public(identifier, version).await?)
+            } else {
+                None
+            },
+            versions,
+            existing_pr: None,
+        })
+    }
+
     /// Fetches an unversioned [Package] which may not exist in `winget-pkgs`.
     pub async fn get_package<'identifier>(
         &self,
