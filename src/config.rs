@@ -297,6 +297,24 @@ impl Config {
     }
 }
 
+/// The starter file `config init` writes.
+const STARTER: &str = include_str!("../pkgscout.example.toml");
+
+/// Write the starter settings file to `path`. An existing file is kept
+/// unless `force` is set.
+pub fn init_file(path: &Path, force: bool) -> Result<()> {
+    if path.exists() && !force {
+        anyhow::bail!("{} exists; use --force to replace it", path.display());
+    }
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, STARTER).with_context(|| format!("writing {}", path.display()))
+}
+
 /// Where the settings in effect came from, for `config show`.
 pub struct ShowContext<'a> {
     /// The settings file read, if any.
@@ -481,5 +499,22 @@ mod tests {
         let text = toml::to_string_pretty(&Config::default()).unwrap();
         let again = Config::parse(&text).unwrap();
         assert_eq!(again.plan.parallel, Config::default().plan.parallel);
+    }
+
+    #[test]
+    fn the_starter_file_is_valid_settings() {
+        Config::parse(STARTER).expect("pkgscout.example.toml parses");
+    }
+
+    #[test]
+    fn init_keeps_an_existing_file_unless_forced() {
+        let dir = std::env::temp_dir().join(format!("pkgscout-init-{}", std::process::id()));
+        let path = dir.join("pkgscout.toml");
+        init_file(&path, false).unwrap();
+        assert!(init_file(&path, false).is_err());
+        std::fs::write(&path, "x").unwrap();
+        init_file(&path, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), STARTER);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

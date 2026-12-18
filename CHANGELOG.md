@@ -8,6 +8,9 @@ All notable changes to PkgScout are listed here. The format follows
 
 ### Added
 - `config show`: the settings in effect, where they came from, and whether a token is set.
+- `config init`: writes a starter `pkgscout.toml`.
+- Maintainer commands (`version-cmp`, `import-rules`, `tags`, `debug-csv`, `recheck-plan`,
+  `removal-script`) are hidden from `--help`; they still work.
 - `--version` shows the commit the binary was built from.
 - A one-line notice when a newer release exists (interactive terminals only,
   once a day; `PKGSCOUT_NO_UPDATE_CHECK=1` turns it off).

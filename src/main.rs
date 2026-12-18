@@ -168,16 +168,13 @@ Diagnostics, Rules & Maintenance:
   health          Check database, repo path and cache stamps before a long run
   stats           Counts and timings of recent sweep and plan runs
   probe           Diagnose the feed and git sources for one repository
-  version-cmp     Compare two versions using WinGet's ordering
   config          Inspect the settings in effect (config show)
   rules-check     Test source rules and report found versions and URL reachability
-  import-rules    Convert JSON or TypeScript shard definitions into TOML source rules
-  tags            Fetch all repository tags via git ls-remote for tag-pattern learning
   vanity          Find duplicate installer URLs with different hashes across versions
-  debug-csv       Export a one-row-per-package diagnostic CSV (and optional HTML viewer)
-  recheck-plan    Re-check a removal plan against the current tree and GitHub
-  removal-script  Write a local dry-run removal command script
-  help            Print this message or the help of the given subcommand(s)";
+  help            Print this message or the help of the given subcommand(s)
+
+Maintainer commands (hidden here; `pkgscout help <name>` shows each):
+  version-cmp, import-rules, tags, debug-csv, recheck-plan, removal-script";
 
 #[derive(Parser)]
 #[command(
@@ -227,11 +224,22 @@ enum ConfigAction {
     /// Print the settings in effect: the file read, the target repository,
     /// whether a token is set (never the token), and every value
     Show,
+    /// Write a starter settings file (every key commented), refusing to
+    /// replace one that exists unless --force is given
+    Init {
+        /// Where to write it
+        #[arg(long, default_value = config::DEFAULT_FILE)]
+        path: PathBuf,
+        /// Replace the file if it exists
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand)]
 enum Command {
     /// Compare two versions using WinGet's ordering
+    #[command(hide = true)]
     VersionCmp { left: String, right: String },
 
     /// Inspect the settings in effect
@@ -317,6 +325,7 @@ enum Command {
 
     /// Convert package definitions (TypeScript `defineShard({...})` or
     /// JSON files) into source rules for packages on ordinary websites
+    #[command(hide = true)]
     ImportRules {
         /// Folders of definitions (searched recursively). For a package
         /// found in several, the later folder wins.
@@ -366,6 +375,7 @@ enum Command {
     /// Fetch every tag of every GitHub repository (git ls-remote, no API
     /// quota) for learning tag patterns. Oldest first, within a time budget,
     /// so a full pull is spread over several runs.
+    #[command(hide = true)]
     Tags {
         #[arg(long)]
         db: Option<PathBuf>,
@@ -394,6 +404,7 @@ enum Command {
 
     /// One CSV row per WinGet package with every stage's result (no network;
     /// run `sweep` first). Rows are never dropped; `Stage`/`Reason` explain.
+    #[command(hide = true)]
     DebugCsv {
         #[arg(long)]
         repo_root: Option<PathBuf>,
@@ -423,6 +434,7 @@ enum Command {
     },
 
     /// Re-check a removal plan against the current tree and GitHub
+    #[command(hide = true)]
     RecheckPlan {
         #[arg(long)]
         plan: PathBuf,
@@ -446,6 +458,7 @@ enum Command {
     },
 
     /// Dry-run removal script: local commands only, nothing runs
+    #[command(hide = true)]
     RemovalScript {
         #[arg(long)]
         plan: PathBuf,
@@ -848,6 +861,14 @@ fn run_cli(cli: Cli) -> Result<u8> {
             .unwrap_or(engine::github::Repository::WINGET_PKGS)
     });
     engine::github::set_upstream(upstream_repo);
+    if let Command::Config {
+        action: ConfigAction::Init { path, force },
+    } = &cli.command
+    {
+        config::init_file(path, *force)?;
+        println!("wrote {}", path.display());
+        return Ok(0);
+    }
     if let Command::Config {
         action: ConfigAction::Show,
     } = &cli.command
