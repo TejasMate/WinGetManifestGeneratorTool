@@ -23,11 +23,15 @@ use winget_types::{
 };
 
 use crate::engine::{
-    commands::utils::{SPINNER_TICK_RATE, SubmitOption, environment::CI},
+    commands::{
+        release_installers,
+        utils::{SPINNER_TICK_RATE, SubmitOption, environment::CI},
+    },
     download::Downloader,
     github::{
         GITHUB_HOST, GitHubError,
         client::{GitHub, GitHubValues},
+        package::{Package, Versioned},
         upstream,
         utils::{PackagePath, pull_request::{Change, Changes}},
     },
@@ -80,6 +84,13 @@ pub struct UpdateVersion {
 
     #[arg(long, value_hint = clap::ValueHint::Url, help = "URL to package's release notes")]
     release_notes_url: Option<ReleaseNotesUrl>,
+
+    #[arg(
+        long,
+        conflicts_with = "concurrent_downloads",
+        help = "Skip downloading the installers and take their hashes from GitHub. Only for portable and zip packages whose installers are GitHub release files"
+    )]
+    no_download: bool,
 
     #[arg(long, value_hint = clap::ValueHint::Url, help = "URL to the package's home page, replacing the previous version's")]
     package_url: Option<PackageUrl>,
@@ -164,6 +175,7 @@ impl UpdateVersion {
             edit: false,
             release_notes_url,
             package_url: None,
+            no_download: false,
             created_with: None,
             created_with_url: Some("https://github.com/TejasMate/PkgScout".parse()?),
             output: Some(output),
@@ -180,13 +192,16 @@ impl UpdateVersion {
         github: &GitHub,
         anonymous: bool,
     ) -> Result<Option<PreparedUpdate>> {
+        // The package borrows these, so they are cloned to leave `self` free to change below
+        let identifier = self.identifier.clone();
+        let version = self.version.clone();
         let mut package = if anonymous {
             github
-                .get_versioned_package_public(&self.identifier, &self.version)
+                .get_versioned_package_public(&identifier, &version)
                 .await?
         } else {
             github
-                .get_versioned_package(&self.identifier, &self.version)
+                .get_versioned_package(&identifier, &version)
                 .await?
         };
 
@@ -204,8 +219,28 @@ impl UpdateVersion {
             .resolve_replace_version(package.versions(), package.latest_version())?
             .cloned();
 
+        if self.no_download {
+            let github_values = if anonymous {
+                None
+            } else {
+                self.fetch_github_values(github).await?
+            };
+            let manifests = package.manifests_mut().unwrap();
+            let installers = release_installers::installers_from_releases(
+                github,
+                &manifests.installer,
+                &self.urls,
+                manifests.installer.package_version.as_str(),
+                self.version.as_str(),
+            )
+            .await?;
+            return self
+                .finish_manifests(package, github_values, installers, replace_version)
+                .await;
+        }
+
         let downloader = Downloader::new_with_concurrent(self.concurrent_downloads)?;
-        let (mut github_values, mut files) = try_join!(
+        let (github_values, mut files) = try_join!(
             async {
                 if anonymous {
                     Ok(None)
@@ -252,6 +287,20 @@ impl UpdateVersion {
                 installers
             })
             .collect();
+
+        self.finish_manifests(package, github_values, installers, replace_version)
+            .await
+    }
+
+    /// Puts the new installers into the previous manifests and creates the changes to submit.
+    async fn finish_manifests(
+        &mut self,
+        mut package: Package<'_, '_, Versioned>,
+        mut github_values: Option<GitHubValues>,
+        installers: Vec<Installer>,
+        replace_version: Option<PackageVersion>,
+    ) -> Result<Option<PreparedUpdate>> {
+        let manifests = package.manifests_mut().unwrap();
 
         manifests.installer.package_version = self.version.clone();
         manifests.installer.installers = installers;

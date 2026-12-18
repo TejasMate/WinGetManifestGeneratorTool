@@ -1,7 +1,7 @@
 pub mod client;
 mod error;
 pub mod graphql;
-mod package;
+pub mod package;
 mod repository;
 mod rest;
 pub mod utils;

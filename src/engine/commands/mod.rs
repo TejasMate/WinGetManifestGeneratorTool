@@ -3,6 +3,7 @@ pub mod cleanup;
 pub mod complete;
 pub mod list_versions;
 pub mod new_version;
+pub mod release_installers;
 pub mod remove_dead_versions;
 pub mod remove_version;
 pub mod show_version;

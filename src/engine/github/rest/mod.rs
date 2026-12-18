@@ -2,6 +2,7 @@ mod compare_commits;
 mod contents;
 mod error;
 mod merge_upstream;
+mod releases;
 mod transport;
 mod tree;
 
