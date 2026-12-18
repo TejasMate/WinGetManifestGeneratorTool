@@ -29,6 +29,10 @@ type_check = true                    # read 2 MB of each new installer; review i
 # id = "Example.Package.*"
 # reason = "publisher submits updates with its own bot"
 
+[download]
+max_download_mb = 4096               # refuse an installer larger than this; 0 = no limit
+download_timeout_secs = 1800         # give up on one installer after this long; 0 = no limit
+
 [apply]
 pause_seconds = 0                    # wait between PR submissions
 retries = 2                          # extra tries after a temporary failure (network, rate limit)

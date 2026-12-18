@@ -23,6 +23,34 @@ use crate::engine::{
 pub struct Downloader {
     client: Client,
     concurrent_downloads: NonZeroUsize,
+    limits: DownloadLimits,
+}
+
+/// Limits on one installer download; `None` means no limit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DownloadLimits {
+    pub max_bytes: Option<u64>,
+    pub timeout: Option<Duration>,
+}
+
+impl DownloadLimits {
+    /// From `max_download_mb` and `download_timeout_secs`; 0 is no limit.
+    pub fn new(max_download_mb: u64, download_timeout_secs: u64) -> Self {
+        Self {
+            max_bytes: (max_download_mb > 0).then(|| max_download_mb.saturating_mul(1024 * 1024)),
+            timeout: (download_timeout_secs > 0)
+                .then(|| Duration::from_secs(download_timeout_secs)),
+        }
+    }
+}
+
+/// A download stopped by a configured limit. It is not retried.
+#[derive(Debug, Error)]
+pub enum LimitError {
+    #[error("{url} is {size} bytes, over the limit of {limit} bytes (download.max_download_mb)")]
+    TooLarge { url: String, size: u64, limit: u64 },
+    #[error("{url} took longer than {seconds} s (download.download_timeout_secs)")]
+    TimedOut { url: String, seconds: u64 },
 }
 
 impl Downloader {
@@ -80,6 +108,10 @@ impl Downloader {
                 .referer(false)
                 .build()?,
             concurrent_downloads,
+            limits: {
+                let download = &crate::settings().download;
+                DownloadLimits::new(download.max_download_mb, download.download_timeout_secs)
+            },
         })
     }
 
@@ -112,11 +144,22 @@ impl Downloader {
     ) -> Result<DownloadedFile> {
         let mut attempt = 1;
         loop {
-            let result = async {
+            let attempt_future = async {
                 let download = self.pre_fetch(&self.client, url.clone()).await?;
                 self.fetch(download, multi_progress).await
-            }
-            .await;
+            };
+            let result = match self.limits.timeout {
+                Some(limit) => tokio::time::timeout(limit, attempt_future)
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(LimitError::TimedOut {
+                            url: url.to_string(),
+                            seconds: limit.as_secs(),
+                        }
+                        .into())
+                    }),
+                None => attempt_future.await,
+            };
             match result {
                 Err(error) if Self::is_transient(&error) && attempt < Self::MAX_ATTEMPTS => {
                     tokio::time::sleep(Duration::from_secs(2 << attempt)).await;
@@ -232,6 +275,17 @@ impl Downloader {
     ) -> Result<DownloadedFile> {
         let last_modified = download.last_modified();
 
+        if let (Some(limit), Some(size)) = (self.limits.max_bytes, download.content_length())
+            && size > limit
+        {
+            return Err(LimitError::TooLarge {
+                url: download.to_string(),
+                size,
+                limit,
+            }
+            .into());
+        }
+
         let progress_bar = match download.content_length() {
             Some(len) => ProgressBar::new(len).with_style(
                 ProgressStyle::with_template(Self::PROGRESS_TEMPLATE)?
@@ -255,7 +309,20 @@ impl Downloader {
         let mut hasher = Sha256::new();
 
         // Download the chunks asynchronously
+        let mut received: u64 = 0;
         while let Some(chunk) = stream.next().await.transpose()? {
+            received += chunk.len() as u64;
+            if let Some(limit) = self.limits.max_bytes
+                && received > limit
+            {
+                progress.abandon();
+                return Err(LimitError::TooLarge {
+                    url: download.to_string(),
+                    size: received,
+                    limit,
+                }
+                .into());
+            }
             progress.inc(chunk.len() as u64);
             hasher.update(&chunk);
             buf_writer.write_all(&chunk).await?;
@@ -347,6 +414,27 @@ mod tests {
     fn default_concurrent_downloads_is_capped() {
         let count = super::Downloader::default_concurrent_downloads().get();
         assert!((1..=4).contains(&count), "{count}");
+    }
+
+    #[test]
+    fn limits_are_off_at_zero() {
+        use super::DownloadLimits;
+        let off = DownloadLimits::new(0, 0);
+        assert_eq!(off.max_bytes, None);
+        assert_eq!(off.timeout, None);
+        let on = DownloadLimits::new(2, 30);
+        assert_eq!(on.max_bytes, Some(2 * 1024 * 1024));
+        assert_eq!(on.timeout, Some(std::time::Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn a_limit_error_is_not_retried() {
+        let error: color_eyre::Report = super::LimitError::TimedOut {
+            url: "https://example.com/a.exe".into(),
+            seconds: 5,
+        }
+        .into();
+        assert!(!super::Downloader::is_transient(&error));
     }
 
     #[test]

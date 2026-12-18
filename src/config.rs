@@ -54,6 +54,7 @@ pub struct Config {
     pub apply: ApplyConfig,
     pub dead_urls: DeadUrlConfig,
     pub coverage: CoverageConfig,
+    pub download: DownloadConfig,
     /// Folder of `*.toml` source rules for packages on ordinary websites.
     pub rules_dir: PathBuf,
     /// Packages never to update, each with the reason.
@@ -167,7 +168,29 @@ impl Default for Config {
             dead_urls: DeadUrlConfig::default(),
             rules_dir: PathBuf::from("rules"),
             coverage: CoverageConfig::default(),
+            download: DownloadConfig::default(),
             skip: Vec::new(),
+        }
+    }
+}
+
+/// `download`: limits on installer downloads, so a CI run cannot hang on a
+/// stalled server or fill the disk with an oversized file. 0 turns a limit off.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DownloadConfig {
+    /// Refuse an installer larger than this many megabytes (checked against
+    /// the announced size, and again while reading).
+    pub max_download_mb: u64,
+    /// Give up on one installer after this many seconds, retries included.
+    pub download_timeout_secs: u64,
+}
+
+impl Default for DownloadConfig {
+    fn default() -> Self {
+        Self {
+            max_download_mb: 4096,
+            download_timeout_secs: 1800,
         }
     }
 }

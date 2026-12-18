@@ -165,6 +165,7 @@ Automated Update Pipeline:
   coverage        Classify packages by who updates them from merged PR history
 
 Diagnostics, Rules & Maintenance:
+  doctor          Preflight before a batch run: git, clone, database, token, fork
   health          Check database, repo path and cache stamps before a long run
   stats           Counts and timings of recent sweep and plan runs
   probe           Diagnose the feed and git sources for one repository
@@ -418,6 +419,17 @@ enum Command {
         /// Also write a searchable HTML page of the same rows
         #[arg(long)]
         html: Option<PathBuf>,
+    },
+
+    /// Preflight before a batch run: git, the winget-pkgs clone, the
+    /// database, the GitHub token and its scopes, and the fork
+    Doctor {
+        /// winget-pkgs clone. Default: `repo_root` in the config file, else ../winget-pkgs
+        #[arg(long)]
+        repo_root: Option<PathBuf>,
+        /// State database. Default: `db` in the config file, else data/upstream_state.db
+        #[arg(long)]
+        db: Option<PathBuf>,
     },
 
     /// Check database, repo path and cache stamps before a long run
@@ -1156,6 +1168,19 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
             println!("debug-csv: {rows} packages -> {}", output.display());
             for (stage, count) in stages {
                 println!("  {stage:<13} {count}");
+            }
+            Ok(())
+        }
+        Command::Doctor { repo_root, db } => {
+            let token = settings().token();
+            let ready = commands::doctor::run(
+                &root(repo_root),
+                &db_path(db),
+                &settings().target_repo,
+                token.as_deref(),
+            );
+            if !ready {
+                *exit_code = 1;
             }
             Ok(())
         }

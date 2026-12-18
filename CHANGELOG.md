@@ -9,6 +9,8 @@ All notable changes to PkgScout are listed here. The format follows
 ### Added
 - `config show`: the settings in effect, where they came from, and whether a token is set.
 - `config init`: writes a starter `pkgscout.toml`.
+- `doctor`: one preflight before a batch run (git, winget-pkgs clone, database, token and scopes, fork and its sync status, rate limit).
+- `[download]` settings `max_download_mb` and `download_timeout_secs` stop oversized or stalled installer downloads (defaults 4096 MB and 1800 s; 0 turns a limit off).
 - Maintainer commands (`version-cmp`, `import-rules`, `tags`, `debug-csv`, `recheck-plan`,
   `removal-script`) are hidden from `--help`; they still work.
 - `--version` shows the commit the binary was built from.
