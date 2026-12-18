@@ -109,7 +109,7 @@ pub fn write(
     {
         std::fs::create_dir_all(parent)?;
     }
-    let mut writer = csv::Writer::from_path(output)?;
+    let mut writer = csv::Writer::from_path(crate::tmp_sibling(output))?;
     writer.write_record(HEADER)?;
     let mut stages: HashMap<String, usize> = HashMap::new();
 
@@ -294,6 +294,8 @@ pub fn write(
         ])?;
     }
     writer.flush()?;
+    drop(writer);
+    crate::commit_tmp(output)?;
     let mut counts: Vec<(String, usize)> = stages.into_iter().collect();
     counts.sort_by_key(|entry| std::cmp::Reverse(entry.1));
     Ok((packages.len(), counts))
@@ -312,7 +314,7 @@ pub fn write_html(csv_path: &Path, html_path: &Path) -> Result<()> {
     // Keep `</script>` in data from ending the script block.
     let data = data.replace("</", "<\\/");
     let page = HTML_TEMPLATE.replace("__DATA__", &data);
-    std::fs::write(html_path, page)?;
+    crate::write_file_atomic(html_path, page)?;
     Ok(())
 }
 

@@ -158,7 +158,7 @@ pub(crate) fn cmd_recheck_plan(
             .get(&(lower.clone(), row.version.clone()))
             .cloned()
             .unwrap_or_default();
-        let folder_exists = repo_root.join(&row.folder).exists();
+        let folder_exists = folder_is_inside(&row.folder) && repo_root.join(&row.folder).exists();
         let verdict = if !folder_exists {
             "folder-gone"
         } else if now_newest != planned {
@@ -238,13 +238,30 @@ pub(crate) fn cmd_recheck_plan(
     Ok(())
 }
 
+/// Lower-case letters and digits, with each run of anything else as one
+/// `-`, so `1.23` and `12.3` stay apart (`1-23`, `12-3`).
 pub(crate) fn slugify(value: &str) -> String {
-    let slug: String = value
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
-        .filter(|c| *c != '-')
-        .collect();
-    slug.replace('-', "")
+    let mut slug = String::new();
+    for c in value.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    slug.trim_matches('-').to_string()
+}
+
+/// A folder from a plan file is used only when it stays inside the
+/// repository: relative, with no `..` and no drive or root.
+pub(crate) fn folder_is_inside(folder: &str) -> bool {
+    use std::path::{Component, Path};
+    !folder.trim().is_empty()
+        && Path::new(folder)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+        && !folder.starts_with(['/', '\\'])
+        && !folder.contains(':')
 }
 
 pub(crate) fn cmd_removal_script(plan: PathBuf, output: PathBuf, repo_root: PathBuf) -> Result<()> {
@@ -257,6 +274,10 @@ pub(crate) fn cmd_removal_script(plan: PathBuf, output: PathBuf, repo_root: Path
     body.push_str("# One PR per folder. Check for an existing removal PR before you push.\n\n");
     let root = repo_root.display().to_string();
     for row in &rows {
+        if !folder_is_inside(&row.folder) {
+            body.push_str(&format!("# skipped {} version {}: folder {:?} is outside the repository\n\n", row.package_id, row.version, row.folder));
+            continue;
+        }
         let branch = format!("remove-{}-{}", slugify(&row.package_id), slugify(&row.version));
         body.push_str(&format!("# {} version {} (keep newest {})\n", row.package_id, row.version, row.newest_version));
         body.push_str(&format!("git -C \"{root}\" checkout -b {branch}\n"));
@@ -274,4 +295,27 @@ pub(crate) fn cmd_removal_script(plan: PathBuf, output: PathBuf, repo_root: Path
     println!("removal script (dry run, nothing executed): {} folders -> {}", rows.len(), output.display());
     println!("  review the file, then run the lines by hand. No PR was opened.");
     Ok(())
+}
+
+#[cfg(test)]
+mod slug_tests {
+    use super::*;
+
+    #[test]
+    fn slugs_keep_separators_apart() {
+        assert_ne!(slugify("1.23"), slugify("12.3"));
+        assert_ne!(slugify("A.BC"), slugify("AB.C"));
+        assert_eq!(slugify("Foo.Bar"), "foo-bar");
+        assert_eq!(slugify("1.2.3-beta"), "1-2-3-beta");
+    }
+
+    #[test]
+    fn folders_must_stay_inside_the_repo() {
+        assert!(folder_is_inside("manifests/f/Foo/Bar/1.0"));
+        assert!(!folder_is_inside("../x"));
+        assert!(!folder_is_inside("manifests/../../x"));
+        assert!(!folder_is_inside("/etc"));
+        assert!(!folder_is_inside("C:\\Windows"));
+        assert!(!folder_is_inside(""));
+    }
 }

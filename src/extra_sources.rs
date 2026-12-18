@@ -447,7 +447,10 @@ pub fn sourceforge_folder(url: &str) -> String {
 /// Version folder names directly under `folder` in a SourceForge file
 /// listing page. Names with spaces or other words are not versions.
 pub fn sourceforge_versions_in(html: &str, project: &str, folder: &str) -> Vec<String> {
-    let re = regex::Regex::new(r#"/projects/([^/\"' ]+)/files/([^\"' ]+)"#).expect("files regex");
+    static FILES: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = FILES.get_or_init(|| {
+        regex::Regex::new(r#"/projects/([^/\"' ]+)/files/([^\"' ]+)"#).expect("files regex")
+    });
     let wanted: Vec<String> = folder
         .split('/')
         .filter(|segment| !segment.is_empty())

@@ -192,7 +192,7 @@ fn release_from(value: &serde_json::Value) -> Release {
 /// Look up one release by tag. Falls back to the recent release list when
 /// the tag endpoint 404s (tags containing `/` or renamed tags).
 pub fn fetch_release(repo: &str, tag: &str, token: Option<&str>, delay: Duration) -> Result<Release> {
-    let encoded = tag.replace('%', "%25").replace('/', "%2F").replace('+', "%2B");
+    let encoded = crate::releases::encode(tag);
     let direct = format!("https://api.github.com/repos/{repo}/releases/tags/{encoded}");
     match get_json(&direct, token) {
         Ok(release) => return Ok(release_from(&release)),
@@ -606,20 +606,22 @@ pub fn write_new(items: &[PlanItem], out_dir: &Path) -> Result<std::path::PathBu
     std::fs::create_dir_all(out_dir)?;
     let path = out_dir.join("plan_new.txt");
     let body: String = items.iter().map(|item| format!("{}\n", item.command)).collect();
-    std::fs::write(&path, body)?;
+    crate::write_file_atomic(&path, body)?;
     // The same items as a plan file, for `apply --plan plan_new.json`.
-    std::fs::write(out_dir.join("plan_new.json"), serde_json::to_string_pretty(items)?)?;
+    crate::write_file_atomic(&out_dir.join("plan_new.json"), serde_json::to_string_pretty(items)?)?;
     Ok(path)
 }
 
 pub fn write_skipped(skipped: &[Skipped], out_dir: &Path) -> Result<std::path::PathBuf> {
     std::fs::create_dir_all(out_dir)?;
     let path = out_dir.join("skipped.csv");
-    let mut writer = csv::Writer::from_path(&path)?;
+    let mut writer = csv::Writer::from_path(crate::tmp_sibling(&path))?;
     for row in skipped {
         writer.serialize(row)?;
     }
     writer.flush()?;
+    drop(writer);
+    crate::commit_tmp(&path)?;
     Ok(path)
 }
 
@@ -630,13 +632,13 @@ pub fn write_plan(
     std::fs::create_dir_all(out_dir)?;
     let json_path = out_dir.join("plan.json");
     let text_path = out_dir.join("plan.txt");
-    std::fs::write(&json_path, serde_json::to_string_pretty(items)?)?;
+    crate::write_file_atomic(&json_path, serde_json::to_string_pretty(items)?)?;
     let body = items
         .iter()
         .map(|item| item.command.as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    std::fs::write(&text_path, format!("{body}\n"))?;
+    crate::write_file_atomic(&text_path, format!("{body}\n"))?;
     Ok((json_path, text_path))
 }
 

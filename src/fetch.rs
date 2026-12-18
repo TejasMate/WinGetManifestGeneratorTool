@@ -163,12 +163,29 @@ fn fetch_atom(repo: &str, etag: Option<&str>) -> AtomResult {
             Err(crate::http::Error::Status(404, _)) => return (AtomStatus::Missing, Vec::new(), None, None),
             Err(error) => {
                 last_error = error.to_string();
-                std::thread::sleep(Duration::from_millis(500 * u64::from(attempt + 1)));
+                // A 4xx other than 429 will not pass by waiting.
+                if matches!(&error, crate::http::Error::Status(code, _) if *code != 429 && (400..500).contains(code)) {
+                    break;
+                }
+                if attempt < 2 {
+                    std::thread::sleep(atom_retry_delay(&error, attempt));
+                }
             }
         }
     }
 
     (AtomStatus::Failed(last_error), Vec::new(), None, None)
+}
+
+/// Wait before the next feed attempt: the server's `Retry-After` (seconds)
+/// when it sent one, capped at 30 s, else 0.5 s, 1 s, 1.5 s.
+fn atom_retry_delay(error: &crate::http::Error, attempt: u32) -> Duration {
+    if let crate::http::Error::Status(_, head) = error
+        && let Some(seconds) = head.header("Retry-After").and_then(|v| v.trim().parse::<u64>().ok())
+    {
+        return Duration::from_secs(seconds.clamp(1, 30));
+    }
+    Duration::from_millis(500 * u64::from(attempt + 1))
 }
 
 pub fn fetch_tags(repo: &str) -> (Vec<String>, Option<String>) {

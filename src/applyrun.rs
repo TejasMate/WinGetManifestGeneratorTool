@@ -709,13 +709,14 @@ pub fn write_report(summary: &ApplySummary, path: &std::path::Path) -> Result<()
     {
         std::fs::create_dir_all(parent)?;
     }
-    let mut writer = csv::Writer::from_path(path)?;
+    let mut writer = csv::Writer::from_path(crate::tmp_sibling(path))?;
     writer.write_record(["package_id", "version", "status", "detail"])?;
     for (package_id, version, status, detail) in &summary.results {
         writer.write_record([package_id, version, status, detail])?;
     }
     writer.flush()?;
-    Ok(())
+    drop(writer);
+    crate::commit_tmp(path)
 }
 
 /// State of one submitted PR, in plain words.

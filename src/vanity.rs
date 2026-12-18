@@ -57,59 +57,85 @@ pub fn parse_installers(text: &str) -> Vec<(String, String)> {
 }
 
 /// Line-based reader, kept as a fallback for files that are not valid YAML.
+/// An installer is one `- Key:` entry under `Installers:`; its URL and hash
+/// pair up whichever comes first.
 pub fn parse_installers_lines(text: &str) -> Vec<(String, String)> {
+    #[derive(Default)]
+    struct Block {
+        urls: Vec<String>,
+        sha: String,
+    }
+    fn flush(block: &mut Block, pairs: &mut Vec<(String, String)>) {
+        let block = std::mem::take(block);
+        if !block.sha.is_empty() {
+            for url in block.urls {
+                pairs.push((url, block.sha.clone()));
+            }
+        }
+    }
+
     let mut pairs = Vec::new();
-    let mut pending: Vec<String> = Vec::new();
+    let mut block = Block::default();
     let mut in_url_list = false;
+    let mut entry_indent: Option<usize> = None;
 
     for line in text.lines() {
         let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
         let body = trimmed.strip_prefix("- ").unwrap_or(trimmed);
+        let is_entry_start = trimmed.starts_with("- ") && is_yaml_key(body);
 
-        if body.starts_with("Architecture:") {
-            pending.clear();
+        if is_entry_start && entry_indent.is_none_or(|first| indent <= first) {
+            flush(&mut block, &mut pairs);
+            entry_indent = Some(indent);
             in_url_list = false;
+        }
+        if body.starts_with("InstallerUrls:") {
+            in_url_list = true;
             continue;
         }
         if let Some(value) = body.strip_prefix("InstallerUrl:") {
             let url = clean_value(value);
             if !url.is_empty() {
-                pending.push(url);
+                block.urls.push(url);
             }
             in_url_list = false;
-            continue;
-        }
-        if body.starts_with("InstallerUrls:") {
-            pending.clear();
-            in_url_list = true;
             continue;
         }
         if in_url_list {
             if let Some(item) = trimmed.strip_prefix("- ") {
                 let url = clean_value(item);
-                if !url.is_empty() {
-                    // A list item can also be a mapping; keep only plain URLs.
-                    if !url.contains(':') || url.starts_with("http") {
-                        pending.push(url);
-                    }
+                // A list item can also be a mapping; keep only plain URLs.
+                if !url.is_empty() && (!url.contains(':') || url.starts_with("http")) {
+                    block.urls.push(url);
                 }
                 continue;
             }
-            if !pending.is_empty() && !trimmed.starts_with('-') {
-                in_url_list = false;
-            }
+            in_url_list = false;
         }
         if let Some(value) = body.strip_prefix("InstallerSha256:") {
             let sha = clean_value(value).to_uppercase();
             if !sha.is_empty() {
-                for url in pending.drain(..) {
-                    pairs.push((url, sha.clone()));
-                }
+                block.sha = sha;
             }
-            in_url_list = false;
         }
     }
+    flush(&mut block, &mut pairs);
     pairs
+}
+
+/// `Key: value` or `Key:` (a name, then a colon that ends the line or is
+/// followed by a space), so `https://...` is not taken for a key.
+fn is_yaml_key(body: &str) -> bool {
+    let Some((key, rest)) = body.split_once(':') else {
+        return false;
+    };
+    !key.is_empty()
+        && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && (rest.is_empty() || rest.starts_with(' '))
 }
 
 struct Group {
@@ -817,6 +843,36 @@ pub fn sort_versions(versions: &mut [String]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn line_fallback_pairs_hash_before_url() {
+        let text = "Installers:\n- InstallerSha256: AAAA\n  InstallerUrl: https://e.com/a.exe\n  Architecture: x64\n- Architecture: arm64\n  InstallerUrl: https://e.com/b.exe\n  InstallerSha256: bbbb\n";
+        assert_eq!(
+            parse_installers_lines(text),
+            vec![
+                ("https://e.com/a.exe".to_string(), "AAAA".to_string()),
+                ("https://e.com/b.exe".to_string(), "BBBB".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn line_fallback_keeps_architecture_between_url_and_hash() {
+        let text = "Installers:\n- InstallerUrl: https://e.com/a.exe\n  Architecture: x64\n  InstallerSha256: AAAA\n";
+        assert_eq!(
+            parse_installers_lines(text),
+            vec![("https://e.com/a.exe".to_string(), "AAAA".to_string())]
+        );
+    }
+
+    #[test]
+    fn line_fallback_does_not_borrow_a_hash_from_the_next_installer() {
+        let text = "Installers:\n- InstallerUrl: https://e.com/a.exe\n- InstallerUrl: https://e.com/b.exe\n  InstallerSha256: BBBB\n";
+        assert_eq!(
+            parse_installers_lines(text),
+            vec![("https://e.com/b.exe".to_string(), "BBBB".to_string())]
+        );
+    }
+
     use super::*;
 
     #[test]

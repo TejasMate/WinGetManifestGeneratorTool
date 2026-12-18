@@ -41,7 +41,7 @@ fn get(url: &str, accept: &str) -> Result<String> {
 }
 
 /// Percent-encode one path or query component.
-fn encode(value: &str) -> String {
+pub(crate) fn encode(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
         match byte {
