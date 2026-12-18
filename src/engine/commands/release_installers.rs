@@ -164,15 +164,31 @@ pub async fn installers_from_releases(
 
         let mut installer = previous_installer.clone();
         installer.url = url.inner().clone();
-        installer.sha_256 = serde_json::from_value::<Sha256String>(sha_256.into())?;
+        installer.sha_256 =
+            serde_json::from_value::<Sha256String>(upper_case_hash(&sha_256).into())?;
         installer.release_date = digest.published.or(installer.release_date);
         installers.push(installer);
     }
     Ok(installers)
 }
 
+/// winget-pkgs writes hashes in upper case; GitHub reports them in lower case.
+fn upper_case_hash(hash: &str) -> String {
+    hash.trim().to_ascii_uppercase()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn github_hashes_are_written_in_upper_case() {
+        assert_eq!(
+            super::upper_case_hash(
+                "f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931"
+            ),
+            "F418AE83E63046A94A7B5F3A44BF3A169F66E689164856ECEE02547131C73931"
+        );
+    }
+
     use indoc::indoc;
 
     use super::{pair_with_previous, parse_release_asset};

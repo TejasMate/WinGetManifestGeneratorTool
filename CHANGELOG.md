@@ -19,6 +19,7 @@ All notable changes to PkgScout are listed here. The format follows
 - CI checks formatting; weekly dependency audit and monthly GitHub schema refresh workflows.
 
 ### Fixed
+- `update --no-download` writes installer hashes in upper case, as the download path does.
 - A failed extra-source probe is no longer cached as "no answer"; it is tried again next run.
 - `sweep --vanity-csv` is ignored when its `.prov.json` names another winget-pkgs commit.
 - `health` says to run `index` when the database does not exist.
