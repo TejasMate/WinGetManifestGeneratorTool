@@ -4,14 +4,6 @@ All notable changes to PkgScout are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
-
-### Fixed
-- Avoided out-of-bounds panics in NSIS `SectionGet`/`SectionSet` debug logging on malformed entries.
-- Stopped `RateLimit::new` from panicking when monotonic system uptime is shorter than the rate-limit delay.
-- Replaced `.unwrap()` manifest assumptions in `update_version` with explicit errors.
-- Routed engine status and PR creation messages to `stderr` so `apply --json` and `dead-urls --apply --json` keep `stdout` valid JSON.
-
 ## [0.1.0] - 2026-12-19
 
 First release of the Rust tool, renamed from WinGetManifestGeneratorTool.
@@ -60,6 +52,10 @@ First release of the Rust tool, renamed from WinGetManifestGeneratorTool.
 - Two `unwrap` calls on caller invariants (zip prompt, downloader) return errors instead.
 
 ### Fixed
+- Avoided out-of-bounds panics in NSIS `SectionGet`/`SectionSet` debug logging on malformed entries.
+- Stopped `RateLimit::new` from panicking when monotonic system uptime is shorter than the rate-limit delay.
+- Replaced `.unwrap()` manifest assumptions in `update_version` with explicit errors.
+- Routed engine status and PR creation messages to `stderr` so `apply --json` and `dead-urls --apply --json` keep `stdout` valid JSON.
 - Installer analysis no longer reserves memory a file's header asks for: a crafted Advanced Installer, NSIS or PE file could make the tool try to allocate tens of gigabytes and abort. Sizes read from a file now grow with the data that arrives, and files over the archive limit are refused.
 - Tags with a dash (such as `v0.2.0-rc.1`) are published as pre-releases.
 - `update --no-download` writes installer hashes in upper case, as the download path does.
