@@ -4,32 +4,6 @@ All notable changes to PkgScout are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
-
-### Added
-- `config show`: the settings in effect, where they came from, and whether a token is set.
-- `config init`: writes a starter `pkgscout.toml`.
-- `doctor`: one preflight before a batch run (git, winget-pkgs clone, database, token and scopes, fork and its sync status, rate limit).
-- `[download]` settings `max_download_mb` and `download_timeout_secs` stop oversized or stalled installer downloads (defaults 4096 MB and 1800 s; 0 turns a limit off).
-- Maintainer commands (`version-cmp`, `import-rules`, `tags`, `debug-csv`, `recheck-plan`,
-  `removal-script`) are hidden from `--help`; they still work.
-- `--version` shows the commit the binary was built from.
-- A one-line notice when a newer release exists (interactive terminals only,
-  once a day; `PKGSCOUT_NO_UPDATE_CHECK=1` turns it off).
-- CI checks formatting; weekly dependency audit and monthly GitHub schema refresh workflows.
-
-### Fixed
-- Redirects to loopback, private, link-local and shared-address IPs (and `localhost`) are refused, so a vendor URL cannot send a runner to a cloud metadata service. A host name that only resolves to an internal address is not caught.
-- Files copied out of an archive (zip, MSIX bundle, Squirrel package) are capped at `download.max_download_mb`, so a hostile archive cannot fill the disk.
-- The update notice keeps its cache in the user's own cache folder, not in the shared temporary folder.
-- `apply` works in randomly named temporary folders created exclusively, not predictable paths.
-- Two `unwrap` calls on caller invariants (zip prompt, downloader) return errors instead.
-- `update --no-download` writes installer hashes in upper case, as the download path does.
-- A failed extra-source probe is no longer cached as "no answer"; it is tried again next run.
-- `sweep --vanity-csv` is ignored when its `.prov.json` names another winget-pkgs commit.
-- `health` says to run `index` when the database does not exist.
-- Output files are written to a temp file and renamed; feed retries honour `Retry-After`.
-
 ## [0.1.0] - 2026-12-18
 
 First release of the Rust tool, renamed from WinGetManifestGeneratorTool.
@@ -53,6 +27,30 @@ First release of the Rust tool, renamed from WinGetManifestGeneratorTool.
 - A 3-hourly GitHub Actions workflow that publishes checked update commands
   and never submits pull requests.
 - Release workflow publishing Windows and Linux binaries.
+- `config show`: the settings in effect, where they came from, and whether a token is set.
+- `config init`: writes a starter `pkgscout.toml`.
+- `doctor`: one preflight before a batch run (git, winget-pkgs clone, database, token and scopes, fork and its sync status, rate limit).
+- `[download]` settings `max_download_mb` and `download_timeout_secs` stop oversized or stalled installer downloads (defaults 4096 MB and 1800 s; 0 turns a limit off).
+- Maintainer commands (`version-cmp`, `import-rules`, `tags`, `debug-csv`, `recheck-plan`,
+  `removal-script`) are hidden from `--help`; they still work.
+- `--version` shows the commit the binary was built from.
+- A one-line notice when a newer release exists (interactive terminals only,
+  once a day; `PKGSCOUT_NO_UPDATE_CHECK=1` turns it off).
+- CI checks formatting; weekly dependency audit and monthly GitHub schema refresh workflows.
+
+### Security
+- Redirects to loopback, private, link-local and shared-address IPs (and `localhost`) are refused, so a vendor URL cannot send a runner to a cloud metadata service. A host name that only resolves to an internal address is not caught.
+- Files copied out of an archive (zip, MSIX bundle, Squirrel package) are capped at `download.max_download_mb`, so a hostile archive cannot fill the disk.
+- The update notice keeps its cache in the user's own cache folder, not in the shared temporary folder.
+- `apply` works in randomly named temporary folders created exclusively, not predictable paths.
+- Two `unwrap` calls on caller invariants (zip prompt, downloader) return errors instead.
+
+### Fixed
+- `update --no-download` writes installer hashes in upper case, as the download path does.
+- A failed extra-source probe is no longer cached as "no answer"; it is tried again next run.
+- `sweep --vanity-csv` is ignored when its `.prov.json` names another winget-pkgs commit.
+- `health` says to run `index` when the database does not exist.
+- Output files are written to a temp file and renamed; feed retries honour `Retry-After`.
 
 ### Changed
 - License changed from MIT to GPL-3.0-or-later.
