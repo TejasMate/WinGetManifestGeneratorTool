@@ -231,6 +231,10 @@ impl UpdateVersion {
             .resolve_replace_version(package.versions(), package.latest_version())?
             .cloned();
 
+        if let Some(manifests) = package.manifests_mut() {
+            ensure_enough_urls(&manifests.installer, self.urls.len())?;
+        }
+
         if self.no_download {
             let github_values = if anonymous {
                 None
@@ -638,6 +642,23 @@ const fn is_exe_or_portable(installer_type: Option<InstallerType>) -> bool {
     )
 }
 
+/// Fails when fewer URLs are given than the previous version had distinct
+/// installer URLs, so an architecture is never dropped without a word.
+fn ensure_enough_urls(previous: &InstallerManifest, given: usize) -> Result<()> {
+    let expected = previous
+        .installers
+        .iter()
+        .map(|installer| installer.url.as_str())
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    if given < expected {
+        bail!(
+            "{given} URL(s) given, but the previous version has {expected} installer URLs; pass a --urls value for every installer, or the missing ones would be dropped from the new version"
+        );
+    }
+    Ok(())
+}
+
 fn previous_zip_installer(
     previous_manifest: &InstallerManifest,
     architecture: Option<Architecture>,
@@ -709,6 +730,24 @@ fn fix_relative_path(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fewer_urls_than_previous_installers_is_an_error() {
+        use super::ensure_enough_urls;
+        let mut previous = InstallerManifest::default();
+        let a = Installer {
+            url: "https://example.com/a.zip".parse().unwrap(),
+            ..Installer::default()
+        };
+        let b = Installer {
+            url: "https://example.com/b.zip".parse().unwrap(),
+            ..Installer::default()
+        };
+        previous.installers = vec![a, b];
+        let error = ensure_enough_urls(&previous, 1).unwrap_err().to_string();
+        assert!(error.contains("1 URL(s) given"), "{error}");
+        assert!(ensure_enough_urls(&previous, 2).is_ok());
+    }
+
     use std::collections::BTreeSet;
 
     use camino::Utf8PathBuf;

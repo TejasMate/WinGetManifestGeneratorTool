@@ -51,6 +51,10 @@ First release of the Rust tool, renamed from WinGetManifestGeneratorTool.
 - `sweep --vanity-csv` is ignored when its `.prov.json` names another winget-pkgs commit.
 - `health` says to run `index` when the database does not exist.
 - Output files are written to a temp file and renamed; feed retries honour `Retry-After`.
+- Errors from engine commands print as one readable line instead of a blank `Error:` with the message indented below.
+- `update` with fewer `--urls` than the previous version had installer URLs fails with a clear error instead of silently dropping installers.
+- On Linux and macOS a timed-out child process now takes its whole process group down with it.
+- CI workflow token is limited to `contents: read`.
 
 ### Changed
 - License changed from MIT to GPL-3.0-or-later.

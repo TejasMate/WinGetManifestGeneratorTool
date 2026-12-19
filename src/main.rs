@@ -70,6 +70,12 @@ pub fn run_with_timeout(
         // CREATE_NEW_PROCESS_GROUP = 0x00000200
         command.creation_flags(0x0000_0200);
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Own process group, so a timeout can kill the whole tree.
+        command.process_group(0);
+    }
     command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -137,9 +143,19 @@ fn kill_child_tree(child: &std::process::Child) {
         .status();
 }
 
-/// Kill a child on other systems. The child itself is killed by the
-/// caller; this only covers a process group when set up.
-#[cfg(not(windows))]
+/// Kill the child's whole process group (it leads its own group, see
+/// `run_with_timeout`). The caller still kills the child itself.
+#[cfg(unix)]
+fn kill_child_tree(child: &std::process::Child) {
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", "--", &format!("-{}", child.id())])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+#[cfg(not(any(windows, unix)))]
 fn kill_child_tree(_child: &std::process::Child) {}
 
 const TOP_LEVEL_GROUPED_COMMANDS: &str = "\
@@ -857,7 +873,12 @@ fn main() -> std::process::ExitCode {
         Ok(code) => std::process::ExitCode::from(code),
         Err(err) if is_broken_pipe(&err) => std::process::ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("Error: {err:?}");
+            let line = err
+                .chain()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(": ");
+            eprintln!("Error: {line}");
             std::process::ExitCode::from(1)
         }
     }
@@ -1477,7 +1498,16 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
                 .build()
                 .context("starting async runtime for manifest engine command")?;
             let result = runtime.block_on(command.run());
-            result.map_err(|err| anyhow::anyhow!("{err:?}"))
+            // One readable line: the cause chain, without the report's
+            // coloured multi-line layout.
+            result.map_err(|err| {
+                let line = err
+                    .chain()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(": ");
+                anyhow::anyhow!(line)
+            })
         }
     }
 }
@@ -1511,6 +1541,30 @@ mod timeout_tests {
             "took {:?}",
             started.elapsed()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_with_timeout_kills_grandchildren() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let script = format!("sleep 60 & echo $! > '{}'; wait", pid_file.display());
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", &script]);
+        let result = run_with_timeout(&mut command, Duration::from_secs(1));
+        assert!(result.is_err());
+        let pid = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .to_string();
+        std::thread::sleep(Duration::from_millis(300));
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(!alive, "grandchild {pid} survived the timeout");
     }
 
     #[test]
