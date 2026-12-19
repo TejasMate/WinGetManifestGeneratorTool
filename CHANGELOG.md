@@ -39,6 +39,8 @@ First release of the Rust tool, renamed from WinGetManifestGeneratorTool.
 - CI checks formatting; weekly dependency audit and monthly GitHub schema refresh workflows.
 
 ### Security
+- A DNS resolver drops internal addresses from every lookup, so host names that resolve to loopback, the local network or a metadata service are refused, on the first request and after redirects (both HTTP clients).
+- Release archives carry build provenance attestations (`gh attestation verify`), next to the existing `.sha256` files.
 - Redirects to loopback, private, link-local and shared-address IPs (and `localhost`) are refused, so a vendor URL cannot send a runner to a cloud metadata service. A host name that only resolves to an internal address is not caught.
 - Files copied out of an archive (zip, MSIX bundle, Squirrel package) are capped at `download.max_download_mb`, so a hostile archive cannot fill the disk.
 - The update notice keeps its cache in the user's own cache folder, not in the shared temporary folder.
@@ -54,7 +56,7 @@ First release of the Rust tool, renamed from WinGetManifestGeneratorTool.
 - Errors from engine commands print as one readable line instead of a blank `Error:` with the message indented below.
 - `update` with fewer `--urls` than the previous version had installer URLs fails with a clear error instead of silently dropping installers.
 - On Linux and macOS a timed-out child process now takes its whole process group down with it.
-- CI workflow token is limited to `contents: read`.
+- CI workflow token is limited to `contents: read`, and CI also runs on macOS.
 
 ### Changed
 - License changed from MIT to GPL-3.0-or-later.

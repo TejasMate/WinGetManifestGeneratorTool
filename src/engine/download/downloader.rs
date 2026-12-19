@@ -106,6 +106,7 @@ impl Downloader {
             client: Client::builder()
                 .default_headers(Self::headers())
                 .referer(false)
+                .dns_resolver(crate::http::public_only_resolver())
                 .redirect(crate::http::safe_redirect_policy())
                 .build()?,
             concurrent_downloads,

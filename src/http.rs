@@ -62,8 +62,8 @@ pub fn is_internal_address(address: std::net::IpAddr) -> bool {
 }
 
 /// Whether a redirect target is an internal host: an internal IP address
-/// or `localhost`. A host name that only resolves to an internal address
-/// is not caught.
+/// or `localhost`. Host names that resolve to internal addresses are
+/// stopped by [`PublicOnlyResolver`].
 fn is_internal_target(url: &reqwest::Url) -> bool {
     match url.host() {
         Some(url::Host::Ipv4(v4)) => is_internal_address(std::net::IpAddr::V4(v4)),
@@ -74,6 +74,37 @@ fn is_internal_target(url: &reqwest::Url) -> bool {
         }
         None => true,
     }
+}
+
+/// A DNS resolver that drops internal addresses from every answer, so a host
+/// name that points at loopback, the local network or a metadata service
+/// cannot be reached, on the first request or after a redirect. When every
+/// answer is internal the lookup fails.
+#[derive(Debug, Default)]
+pub struct PublicOnlyResolver;
+
+impl reqwest::dns::Resolve for PublicOnlyResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let host = name.as_str().to_owned();
+            let all = tokio::net::lookup_host((host.as_str(), 0)).await?;
+            let public: Vec<std::net::SocketAddr> = all
+                .filter(|address| !is_internal_address(address.ip()))
+                .collect();
+            if public.is_empty() {
+                let error: Box<dyn std::error::Error + Send + Sync> =
+                    format!("{host} resolves only to internal addresses").into();
+                return Err(error);
+            }
+            let addresses: reqwest::dns::Addrs = Box::new(public.into_iter());
+            Ok(addresses)
+        })
+    }
+}
+
+/// A resolver for a client builder: [`PublicOnlyResolver`] behind an `Arc`.
+pub fn public_only_resolver() -> std::sync::Arc<PublicOnlyResolver> {
+    std::sync::Arc::new(PublicOnlyResolver)
 }
 
 /// Follow up to ten redirects, but refuse one that leads to an internal
@@ -97,6 +128,7 @@ fn client(follow_redirects: bool) -> &'static reqwest::Client {
     if follow_redirects {
         FOLLOW.get_or_init(|| {
             reqwest::Client::builder()
+                .dns_resolver(public_only_resolver())
                 .redirect(safe_redirect_policy())
                 .build()
                 .expect("http client")
@@ -104,6 +136,7 @@ fn client(follow_redirects: bool) -> &'static reqwest::Client {
     } else {
         NO_FOLLOW.get_or_init(|| {
             reqwest::Client::builder()
+                .dns_resolver(public_only_resolver())
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("http client (no redirects)")
@@ -562,5 +595,13 @@ mod tests {
         assert!(check("http://[::1]/x"));
         assert!(!check("https://github.com/a/b"));
         assert!(!check("https://objects.githubusercontent.com/x"));
+    }
+
+    #[tokio::test]
+    async fn resolver_refuses_names_that_resolve_only_to_internal_addresses() {
+        use reqwest::dns::Resolve;
+        let name: reqwest::dns::Name = "localhost".parse().expect("name");
+        let result = PublicOnlyResolver.resolve(name).await;
+        assert!(result.is_err(), "localhost must be refused");
     }
 }
