@@ -4,7 +4,7 @@ All notable changes to PkgScout are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [0.1.0] - 2026-12-18
+## [0.1.0] - 2026-12-19
 
 First release of the Rust tool, renamed from WinGetManifestGeneratorTool.
 
