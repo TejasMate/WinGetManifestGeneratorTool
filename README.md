@@ -9,6 +9,7 @@ PkgScout is both an everyday WinGet manifest CLI (`new`, `update`, `remove`, `su
 ## Installation
 
 - **Prebuilt binaries** (Windows `x64`/`arm64`, Linux `x64`, macOS `arm64`/`x64`): download from the [releases page](https://github.com/TejasMate/PkgScout/releases).
+  Each archive has a `.sha256` file and a build provenance attestation. Check one with `gh attestation verify <archive> --repo TejasMate/PkgScout`.
 - **From source with Cargo** (Rust ≥ 1.96):
   ```sh
   cargo install --git https://github.com/TejasMate/PkgScout --locked
@@ -29,12 +30,26 @@ Store your GitHub Personal Access Token (`public_repo` scope) once in the OS cre
 pkgscout token update
 pkgscout update Publisher.Package --version 1.2.3 --urls https://example.com/app-x64.msi
 pkgscout update Publisher.Package --version 1.2.3 --urls https://example.com/app-x64.msi --edit
+pkgscout update Publisher.Package --version 1.2.3 --urls https://example.com/app-x64.msi --dry-run        # print the manifests, send nothing
+pkgscout update Publisher.Package --version 1.2.3 --urls https://example.com/app-x64.msi -o ./out --exit   # write the manifests to a folder
+pkgscout update Publisher.Package --version 1.2.3 --urls https://example.com/app-x64.msi --replace         # supersede an older version in the same PR
 pkgscout new
 pkgscout show Publisher.Package
 pkgscout list Publisher.Package --json
 pkgscout analyze ./installer.exe --hash --json
 pkgscout sync
 pkgscout complete zsh > ~/.zfunc/_pkgscout
+```
+
+`update` needs a `--urls` value for every installer the previous version had; fewer URLs is an error, so an architecture is never dropped by accident. Installer downloads are capped by size and time (`[download]` in the config file), and requests to internal addresses are refused.
+
+## Check Your Setup
+
+```sh
+pkgscout doctor            # git, winget-pkgs clone, database, token scopes, fork, REST and GraphQL rate limits
+pkgscout doctor --json     # the same as JSON, for a CI preflight step (exit 1 if a check fails)
+pkgscout config show       # the settings in use (never prints the token)
+pkgscout config init       # write a starter pkgscout.toml
 ```
 
 ## Automated Update Pipeline
@@ -58,11 +73,13 @@ Full pipeline details: [docs/how-it-works.md](docs/how-it-works.md).
 ## Development
 
 ```powershell
-cargo test --locked
-cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
 # Replays on real winget-pkgs history (needs ../winget-pkgs):
 cargo test --release -- --ignored history_replay yaml_vs_lines --nocapture
 ```
+
+The workspace has two crates: `pkgscout` (the CLI, pipeline and GitHub code) and `crates/analysis` (installer parsers for EXE, MSI, MSIX, NSIS, Inno, Burn, Squirrel, ZIP and more). The analysis crate has no network or terminal code.
 
 See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
