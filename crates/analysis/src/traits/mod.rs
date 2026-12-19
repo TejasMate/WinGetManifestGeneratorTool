@@ -1,0 +1,85 @@
+mod ascii_ext;
+pub mod path;
+
+pub use ascii_ext::AsciiExt;
+use tracing::warn;
+use winget_types::installer::Architecture;
+
+use crate::installers::pe::{
+    IMAGE_FILE_MACHINE_AM33, IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_ARM,
+    IMAGE_FILE_MACHINE_ARM64, IMAGE_FILE_MACHINE_ARM64EC, IMAGE_FILE_MACHINE_ARM64X,
+    IMAGE_FILE_MACHINE_ARMNT, IMAGE_FILE_MACHINE_I386, IMAGE_FILE_MACHINE_IA64,
+    IMAGE_FILE_MACHINE_M32R, IMAGE_FILE_MACHINE_POWERPC, IMAGE_FILE_MACHINE_POWERPCFP,
+    IMAGE_FILE_MACHINE_R4000, IMAGE_FILE_MACHINE_SH3, IMAGE_FILE_MACHINE_SH3DSP,
+    IMAGE_FILE_MACHINE_SH4, IMAGE_FILE_MACHINE_SH5, IMAGE_FILE_MACHINE_THUMB,
+    IMAGE_FILE_MACHINE_UNKNOWN, PE,
+};
+
+pub trait FromMachine {
+    fn from_machine(machine: u16) -> Self;
+}
+
+impl FromMachine for Architecture {
+    fn from_machine(machine: u16) -> Self {
+        match machine {
+            IMAGE_FILE_MACHINE_AMD64
+            | IMAGE_FILE_MACHINE_IA64
+            | IMAGE_FILE_MACHINE_POWERPC
+            | IMAGE_FILE_MACHINE_POWERPCFP
+            | IMAGE_FILE_MACHINE_R4000
+            | IMAGE_FILE_MACHINE_SH5 => Self::X64,
+            IMAGE_FILE_MACHINE_AM33
+            | IMAGE_FILE_MACHINE_I386
+            | IMAGE_FILE_MACHINE_M32R
+            | IMAGE_FILE_MACHINE_SH3
+            | IMAGE_FILE_MACHINE_SH3DSP
+            | IMAGE_FILE_MACHINE_SH4 => Self::X86,
+            IMAGE_FILE_MACHINE_ARM64 | IMAGE_FILE_MACHINE_ARM64EC | IMAGE_FILE_MACHINE_ARM64X => {
+                Self::Arm64
+            }
+            IMAGE_FILE_MACHINE_ARM | IMAGE_FILE_MACHINE_ARMNT | IMAGE_FILE_MACHINE_THUMB => {
+                Self::Arm
+            }
+            IMAGE_FILE_MACHINE_UNKNOWN => Self::Neutral,
+            _ => {
+                // Unrecognised machine types (e.g. RISC-V, LoongArch, EFI byte code) come from
+                // untrusted installer headers, so they must not abort analysis.
+                warn!("Unrecognised PE machine type {machine:#06X}, treating it as neutral");
+                Self::Neutral
+            }
+        }
+    }
+}
+
+pub trait IntoWingetArchitecture {
+    fn winget_architecture(&self) -> Architecture;
+}
+
+impl IntoWingetArchitecture for PE {
+    fn winget_architecture(&self) -> Architecture {
+        Architecture::from_machine(self.machine())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+    use winget_types::installer::Architecture;
+
+    use super::{
+        FromMachine, IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_ARM64, IMAGE_FILE_MACHINE_I386,
+        IMAGE_FILE_MACHINE_UNKNOWN,
+    };
+
+    #[rstest]
+    #[case(IMAGE_FILE_MACHINE_AMD64, Architecture::X64)]
+    #[case(IMAGE_FILE_MACHINE_I386, Architecture::X86)]
+    #[case(IMAGE_FILE_MACHINE_ARM64, Architecture::Arm64)]
+    #[case(IMAGE_FILE_MACHINE_UNKNOWN, Architecture::Neutral)]
+    #[case(0x5064, Architecture::Neutral)] // RISC-V 64
+    #[case(0x6264, Architecture::Neutral)] // LoongArch 64
+    #[case(u16::MAX, Architecture::Neutral)]
+    fn from_machine(#[case] machine: u16, #[case] expected: Architecture) {
+        assert_eq!(Architecture::from_machine(machine), expected);
+    }
+}

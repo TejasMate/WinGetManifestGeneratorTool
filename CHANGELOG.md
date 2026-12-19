@@ -61,6 +61,7 @@ First release of the Rust tool, renamed from WinGetManifestGeneratorTool.
 - CI workflow token is limited to `contents: read`, and CI also runs on macOS.
 
 ### Changed
+- Installer analysis lives in its own workspace crate, `crates/analysis`, so it builds and caches separately. Run `cargo test --workspace` and `cargo clippy --workspace` to cover both crates.
 - License changed from MIT to GPL-3.0-or-later.
 
 ### Removed

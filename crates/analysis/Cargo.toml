@@ -1,0 +1,52 @@
+[package]
+name = "pkgscout-analysis"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+description = "Installer analysis for PkgScout: reads installer files and works out what WinGet needs to know"
+authors = ["Tejas Mate"]
+license = "GPL-3.0-or-later"
+repository = "https://github.com/TejasMate/PkgScout"
+publish = false
+
+[dependencies]
+bitflags = "2.13.2"
+bzip2 = "0.6.1"
+cab = "0.6.0"
+camino = { version = "1.2.6", features = ["serde1"] }
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "serde"] }
+codepage = "0.1.3"
+color-eyre = { version = "0.6.5", default-features = false }
+compact_str = "0.10.0"
+encoding_rs = "0.8.44"
+flate2 = "1.1.11"
+indexmap = "2.14.2"
+indextree = "4.9.2"
+inno = "0.7.6"
+itertools = "0.16.0"
+itoa = "1.0.19"
+lzma-rust2 = { version = "0.26.1", features = ["std"] }
+memchr = "2.8.3"
+msi = "0.11.1"
+nt-time = { version = "0.15.0", features = ["chrono"] }
+indicatif = "0.18.6"
+reqwest = { version = "0.13.5", default-features = false, features = ["charset", "http2", "stream", "system-proxy"] }
+strsim = "0.11.1"
+percent-encoding = "2.3.2"
+quick-xml = { version = "0.42.0", features = ["serialize"] }
+serde = { version = "1.0.230", features = ["derive"] }
+sevenz-rust2 = "0.28.0"
+strum = { version = "0.28.0", features = ["derive"] }
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tracing = { version = "0.1.44", features = ["release_max_level_warn"] }
+typed-path = "0.13.0"
+url = { version = "2.5.9", features = ["serde"] }
+uuid = { version = "1.29.3", features = ["serde", "v4"] }
+winget-types = { version = "0.6.0", features = ["serde", "std", "chrono"] }
+zerocopy = { version = "0.8.66", features = ["derive", "std"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate", "deflate64"] }
+
+[dev-dependencies]
+indoc = "2.0.8"
+rstest = "0.29.1"

@@ -859,6 +859,7 @@ fn main() -> std::process::ExitCode {
         .display_env_section(false)
         .install();
     install_broken_pipe_panic_guard();
+    engine::limits::register();
     setup_logging();
 
     let cli = match Cli::try_parse() {

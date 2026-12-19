@@ -28,9 +28,9 @@ from the maintainer and override your defaults.
    `Cargo.toml` stay on their latest release; check with
    `cargo update --dry-run --verbose`.
 2. `cargo fmt --check`
-3. `cargo build --locked`
-4. `cargo test --locked`
-5. `cargo clippy --locked --all-targets -- -D warnings`
+3. `cargo build --locked --workspace`
+4. `cargo test --locked --workspace`
+5. `cargo clippy --locked --workspace --all-targets -- -D warnings`
 6. Add a line to `CHANGELOG.md` under `[Unreleased]` for anything a user
    would notice.
 

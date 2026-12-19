@@ -15,7 +15,7 @@ Requirements:
 
 ```powershell
 cargo build
-cargo test
+cargo test --workspace
 ```
 
 Optional settings go in `pkgscout.toml` (see `pkgscout.example.toml`);
@@ -50,7 +50,7 @@ no longer existed.
    cargo test --release -- --ignored history_replay yaml_vs_lines --nocapture
    ```
    and a small `sweep --repos ...` / `plan --urls` on a copy of your database.
-2. **CI must pass**: build, tests and `cargo clippy --all-targets -- -D warnings`
+2. **CI must pass**: build, tests and `cargo clippy --workspace --all-targets -- -D warnings`
    on Windows and Linux. Look at the run after you push.
 3. **One copy of each piece of logic.** Change it in place; do not keep
    `_old` or `_new` copies.

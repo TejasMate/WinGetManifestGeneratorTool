@@ -496,6 +496,20 @@ pub fn multi_select_prompt<T: Display>(
     }
 }
 
+/// The terminal prompts for a zip archive's nested installer files.
+pub trait ZipPrompt {
+    fn prompt(&mut self) -> Result<()>;
+}
+
+impl<R: std::io::Read + std::io::Seek> ZipPrompt for pkgscout_analysis::installers::zip::Zip<R> {
+    fn prompt(&mut self) -> Result<()> {
+        self.prompt_with(
+            |files| multi_select_prompt("Select the nested files:", files, false, 1),
+            || optional_prompt::<PortableCommandAlias, &str>(None, None),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

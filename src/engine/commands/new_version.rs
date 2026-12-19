@@ -38,7 +38,8 @@ use crate::engine::{
     },
     manifests::{Manifests, Url, print_changes},
     prompts::{
-        check_prompt, confirm_prompt, list_prompt, optional_prompt, radio_prompt, required_prompt,
+        ZipPrompt, check_prompt, confirm_prompt, list_prompt, optional_prompt, radio_prompt,
+        required_prompt,
     },
     terminal::success,
     token::TokenManager,

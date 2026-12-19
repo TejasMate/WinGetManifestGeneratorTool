@@ -12,7 +12,11 @@ keywords = ["winget", "winget-pkgs", "windows", "package-manager", "automation"]
 categories = ["command-line-utilities"]
 build = "build.rs"
 
+[workspace]
+members = ["crates/analysis"]
+
 [dependencies]
+pkgscout-analysis = { path = "crates/analysis" }
 # PkgScout pipeline dependencies
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "cargo", "env"] }
