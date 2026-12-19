@@ -7,7 +7,7 @@ use tokio::{sync::Mutex, time::sleep};
 use super::SPINNER_SLOW_TICK_RATE;
 
 pub struct RateLimit {
-    last_pr_time: Mutex<Instant>,
+    last_pr_time: Mutex<Option<Instant>>,
     rate_limit_delay: Duration,
 }
 
@@ -40,20 +40,20 @@ impl RateLimit {
         };
 
         Self {
-            last_pr_time: Mutex::new(Instant::now().checked_sub(rate_limit_delay).unwrap()),
+            last_pr_time: Mutex::new(None),
             rate_limit_delay,
         }
     }
 
     pub async fn wait(&self) {
-        let time_since_last_pr = Instant::now().duration_since(*self.last_pr_time.lock().await);
+        let Some(last_pr_time) = *self.last_pr_time.lock().await else {
+            return;
+        };
+        let time_since_last_pr = Instant::now().duration_since(last_pr_time);
 
-        if time_since_last_pr < self.rate_limit_delay {
-            let wait_time = self
-                .rate_limit_delay
-                .checked_sub(time_since_last_pr)
-                .unwrap_or_else(|| unreachable!());
-
+        if let Some(wait_time) = self.rate_limit_delay.checked_sub(time_since_last_pr)
+            && !wait_time.is_zero()
+        {
             let wait_pb = ProgressBar::new_spinner().with_message(format!(
                 "Last pull request was created {time_since_last_pr:?} ago. Waiting for {wait_time:?}"
             ));
@@ -65,6 +65,17 @@ impl RateLimit {
 
     pub async fn record(&self) {
         let mut last_pr_time = self.last_pr_time.lock().await;
-        *last_pr_time = Instant::now();
+        *last_pr_time = Some(Instant::now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RateLimit;
+
+    #[tokio::test]
+    async fn first_wait_returns_without_subtracting_from_instant() {
+        let limiter = RateLimit::new(false);
+        limiter.wait().await;
     }
 }

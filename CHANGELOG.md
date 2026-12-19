@@ -4,6 +4,14 @@ All notable changes to PkgScout are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- Avoided out-of-bounds panics in NSIS `SectionGet`/`SectionSet` debug logging on malformed entries.
+- Stopped `RateLimit::new` from panicking when monotonic system uptime is shorter than the rate-limit delay.
+- Replaced `.unwrap()` manifest assumptions in `update_version` with explicit errors.
+- Routed engine status and PR creation messages to `stderr` so `apply --json` and `dead-urls --apply --json` keep `stdout` valid JSON.
+
 ## [0.1.0] - 2026-12-19
 
 First release of the Rust tool, renamed from WinGetManifestGeneratorTool.

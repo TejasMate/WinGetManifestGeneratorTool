@@ -5,7 +5,6 @@ use std::{
     path::PathBuf,
 };
 
-use anstream::println;
 use camino::Utf8PathBuf;
 use clap::Parser;
 use color_eyre::eyre::{Error, Result, bail};
@@ -217,7 +216,7 @@ impl UpdateVersion {
             github.get_versioned_package(&identifier, &version).await?
         };
 
-        println!(
+        eprintln!(
             "Latest version of {}: {}",
             self.identifier,
             package.latest_version()
@@ -241,7 +240,13 @@ impl UpdateVersion {
             } else {
                 self.fetch_github_values(github).await?
             };
-            let manifests = package.manifests_mut().unwrap();
+            let manifests = package.manifests_mut().ok_or_else(|| {
+                color_eyre::eyre::eyre!(
+                    "no manifests loaded for {} {}",
+                    self.identifier,
+                    self.version
+                )
+            })?;
             let installers = release_installers::installers_from_releases(
                 github,
                 &manifests.installer,
@@ -267,7 +272,13 @@ impl UpdateVersion {
             downloader.download(self.urls.iter().cloned()),
         )?;
 
-        let manifests = package.manifests_mut().unwrap();
+        let manifests = package.manifests_mut().ok_or_else(|| {
+            color_eyre::eyre::eyre!(
+                "no manifests loaded for {} {}",
+                self.identifier,
+                self.version
+            )
+        })?;
 
         let download_results = files
             .analyze(|architecture, possible_installer_files| {
@@ -316,7 +327,13 @@ impl UpdateVersion {
         installers: Vec<Installer>,
         replace_version: Option<PackageVersion>,
     ) -> Result<Option<PreparedUpdate>> {
-        let manifests = package.manifests_mut().unwrap();
+        let manifests = package.manifests_mut().ok_or_else(|| {
+            color_eyre::eyre::eyre!(
+                "no manifests loaded for {} {}",
+                self.identifier,
+                self.version
+            )
+        })?;
 
         manifests.installer.package_version = self.version.clone();
         manifests.installer.installers = installers;
@@ -384,7 +401,7 @@ impl UpdateVersion {
             .map(|out| out.join(package_path.as_str()))
         {
             changes.write_to(output.as_path()).await?;
-            println!(
+            eprintln!(
                 "{} written all manifest files to {}",
                 success(),
                 output.display()

@@ -53,7 +53,7 @@ impl PullRequest {
     }
 
     pub fn print_success(&self) {
-        let mut stdout = anstream::stdout();
+        let mut stderr = anstream::stderr();
 
         let pull_request = format_args!(
             "{repository_name_with_owner}#{number}",
@@ -62,11 +62,11 @@ impl PullRequest {
         )
         .hyperlink(self.url())
         .to_string();
-        let _ = writeln!(stdout, "{} created {pull_request}", success());
+        let _ = writeln!(stderr, "{} created {pull_request}", success());
 
         // If the terminal doesn't support hyperlinks, print the pull request's URL on a new line
         if !*SUPPORTS_HYPERLINKS {
-            let _ = writeln!(stdout, "{}", self.url());
+            let _ = writeln!(stderr, "{}", self.url());
         }
     }
 }

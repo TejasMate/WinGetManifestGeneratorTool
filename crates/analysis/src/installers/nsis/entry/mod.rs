@@ -1462,13 +1462,19 @@ impl Entry {
                 if let Ok(r#type) = u32::try_from(r#type.get()) {
                     debug!(
                         "SectionGet{}: {index} {output}",
-                        SECTION_NAMES[r#type as usize]
+                        SECTION_NAMES
+                            .get(r#type as usize)
+                            .copied()
+                            .unwrap_or("Unknown")
                     );
                 } else {
                     let r#type = r#type.get().unsigned_abs() - 1;
                     debug!(
                         "SectionSet{}: {index} {}",
-                        SECTION_NAMES[r#type as usize],
+                        SECTION_NAMES
+                            .get(r#type as usize)
+                            .copied()
+                            .unwrap_or("Unknown"),
                         state.get_int(if r#type == 0 { output_2 } else { output }.get())
                     );
                 }
