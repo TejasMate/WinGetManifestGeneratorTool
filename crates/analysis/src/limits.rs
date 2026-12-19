@@ -25,6 +25,31 @@ pub fn max_extracted_bytes() -> Option<u64> {
         .map_or(Some(DEFAULT_LIMIT), |source| source())
 }
 
+/// A safe `Vec::with_capacity` size for a length read from a file: sizes in
+/// installer headers are not trusted, so the vector grows with the data that
+/// really arrives instead of reserving what the header claims.
+pub fn capped_capacity(len: u64) -> usize {
+    usize::try_from(len.min(1 << 20)).unwrap_or(1 << 20)
+}
+
+/// Read exactly `len` bytes. The buffer grows with the bytes that arrive, so a
+/// header that claims gigabytes cannot reserve them, and a claim above the
+/// archive limit is refused.
+pub fn read_vec<R: Read>(reader: &mut R, len: u64) -> io::Result<Vec<u8>> {
+    if max_extracted_bytes().is_some_and(|limit| len > limit) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("a length of {len} bytes in the file is larger than the limit"),
+        ));
+    }
+    let mut data = Vec::with_capacity(capped_capacity(len));
+    reader.take(len).read_to_end(&mut data)?;
+    if data.len() as u64 != len {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(data)
+}
+
 /// Copy `reader` to `writer`, failing once more than `limit` bytes were read.
 pub fn copy_capped<R: Read, W: Write>(
     reader: &mut R,
@@ -91,6 +116,16 @@ impl ExtractBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_vec_does_not_reserve_what_a_header_claims() {
+        let mut short: &[u8] = &[1, 2, 3];
+        let error = read_vec(&mut short, u32::MAX.into()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        let mut exact: &[u8] = &[1, 2, 3];
+        assert_eq!(read_vec(&mut exact, 3).unwrap(), vec![1, 2, 3]);
+        assert!(capped_capacity(u64::MAX) <= 1 << 20);
+    }
 
     #[test]
     fn budget_is_shared_across_entries() {

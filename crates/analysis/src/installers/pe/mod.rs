@@ -185,7 +185,9 @@ impl PE {
         reader.seek(SeekFrom::Start(version_offset.into()))?;
         let mut version_reader = reader.take(version_data_entry.size().into());
 
-        let mut version_info = Vec::with_capacity(version_data_entry.size() as usize);
+        let mut version_info = Vec::with_capacity(crate::limits::capped_capacity(
+            version_data_entry.size().into(),
+        ));
         version_reader.read_to_end(&mut version_info)?;
 
         Ok(version_info)
@@ -238,7 +240,9 @@ impl PE {
         reader.seek(SeekFrom::Start(manifest_offset.into()))?;
         let mut manifest_reader = reader.take(manifest_data_entry.size().into());
 
-        let mut manifest = String::with_capacity(manifest_data_entry.size() as usize);
+        let mut manifest = String::with_capacity(crate::limits::capped_capacity(
+            manifest_data_entry.size().into(),
+        ));
         manifest_reader.read_to_string(&mut manifest)?;
 
         Ok(manifest)

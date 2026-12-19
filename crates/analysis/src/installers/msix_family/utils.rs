@@ -12,8 +12,13 @@ use crate::installers::utils::RELATIVE_PROGRAM_FILES_64;
 
 pub fn read_manifest<R: Read + Seek>(zip: &mut ZipArchive<R>, path: &str) -> Result<String> {
     let mut appx_manifest_file = zip.by_name(path)?;
-    let mut appx_manifest = String::with_capacity(usize::try_from(appx_manifest_file.size())?);
-    appx_manifest_file.read_to_string(&mut appx_manifest)?;
+    let mut appx_manifest =
+        String::with_capacity(crate::limits::capped_capacity(appx_manifest_file.size()));
+    let limit = crate::limits::max_extracted_bytes().unwrap_or(u64::MAX);
+    appx_manifest_file
+        .by_ref()
+        .take(limit)
+        .read_to_string(&mut appx_manifest)?;
     Ok(appx_manifest)
 }
 

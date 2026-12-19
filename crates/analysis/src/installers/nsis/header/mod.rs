@@ -272,8 +272,8 @@ impl Header {
             }
         }
 
-        let mut decompressed_data = vec![0; first_header.length_of_header() as usize];
-        decoder.read_exact(&mut decompressed_data)?;
+        let decompressed_data =
+            crate::limits::read_vec(&mut decoder, first_header.length_of_header().into())?;
 
         Ok(Decompressed {
             data: decompressed_data,

@@ -52,6 +52,8 @@ First release of the Rust tool, renamed from WinGetManifestGeneratorTool.
 - Two `unwrap` calls on caller invariants (zip prompt, downloader) return errors instead.
 
 ### Fixed
+- Installer analysis no longer reserves memory a file's header asks for: a crafted Advanced Installer, NSIS or PE file could make the tool try to allocate tens of gigabytes and abort. Sizes read from a file now grow with the data that arrives, and files over the archive limit are refused.
+- Tags with a dash (such as `v0.2.0-rc.1`) are published as pre-releases.
 - `update --no-download` writes installer hashes in upper case, as the download path does.
 - A failed extra-source probe is no longer cached as "no answer"; it is tried again next run.
 - `sweep --vanity-csv` is ignored when its `.prov.json` names another winget-pkgs commit.

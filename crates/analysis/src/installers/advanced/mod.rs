@@ -15,7 +15,6 @@ use winget_types::installer::{
     AppsAndFeaturesEntry, ExpectedReturnCode, Installer, InstallerReturnCode, InstallerType,
     ReturnResponse, Switches,
 };
-use zerocopy::IntoBytes;
 
 use super::msi::Msi;
 use crate::{Installers, read::ReadBytesExt};
@@ -40,13 +39,14 @@ impl AdvancedInstaller {
 
         reader.seek(SeekFrom::Start(footer.table_pointer().into()))?;
 
-        let mut files = Vec::with_capacity(footer.num_files() as usize);
+        let mut files =
+            Vec::with_capacity(crate::limits::capped_capacity(footer.num_files().into()));
         for _ in 0..footer.num_files() {
             let file_entry = reader.read_t::<FileEntry>()?;
 
-            let mut name_bytes = vec![0_u16; file_entry.name_size() as usize];
-            reader.read_exact(name_bytes.as_mut_bytes())?;
-            let name = UTF_16LE.decode(name_bytes.as_bytes()).0;
+            let name_bytes =
+                crate::limits::read_vec(&mut reader, u64::from(file_entry.name_size()) * 2)?;
+            let name = UTF_16LE.decode(&name_bytes).0;
 
             let named_file_entry = NamedFileEntry::new(file_entry, name);
             debug!(?named_file_entry);
@@ -70,7 +70,8 @@ impl AdvancedInstaller {
                     .for_each_entries(|entry, reader| {
                         debug!(seven_z_file = ?entry.name());
                         let mut buf = Vec::new();
-                        if reader.read_to_end(&mut buf).is_ok()
+                        let limit = crate::limits::max_extracted_bytes().unwrap_or(u64::MAX);
+                        if reader.take(limit).read_to_end(&mut buf).is_ok()
                             && let Ok(msi) = Msi::new(Cursor::new(buf))
                         {
                             msi_files.push(msi);

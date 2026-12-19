@@ -90,8 +90,7 @@ impl FileEntry {
     {
         reader.seek(SeekFrom::Start(self.offset().into()))?;
 
-        let mut data = vec![0; self.size() as usize];
-        reader.read_exact(&mut data)?;
+        let mut data = crate::limits::read_vec(reader, self.size().into())?;
 
         if self.xor_flag() == 2 {
             data.iter_mut().take(0x200).for_each(|byte| *byte ^= 0xFF);

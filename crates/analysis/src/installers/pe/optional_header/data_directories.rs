@@ -9,6 +9,9 @@ use super::DataDirectory;
 pub struct DataDirectories(Vec<DataDirectory>);
 
 impl DataDirectories {
+    /// Most data directories a PE file defines.
+    const MAX: usize = 16;
+
     #[inline]
     const fn new() -> Self {
         Self(Vec::new())
@@ -26,6 +29,15 @@ impl DataDirectories {
     where
         R: io::Read,
     {
+        // The format defines 16; a larger count in a header is not trusted
+        // with an allocation.
+        if len > Self::MAX {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{len} data directories; at most {} are defined", Self::MAX),
+            ));
+        }
+
         // Initialise zeroed data directories
         let mut data_directories = Self::new_zeroed(len);
 

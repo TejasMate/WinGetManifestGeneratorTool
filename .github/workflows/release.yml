@@ -24,7 +24,10 @@ jobs:
           # The CHANGELOG section for this version, without its heading.
           awk -v v="$version" '/^## /{p = index($0, "[" v "]") > 0; next} p' CHANGELOG.md > notes.md
           [ -s notes.md ] || echo "See CHANGELOG.md." > notes.md
-          gh release create "$TAG" --title "PkgScout $TAG" --notes-file notes.md --verify-tag
+          # A tag such as v0.2.0-rc.1 is a pre-release, not the latest release.
+          flags=()
+          case "$TAG" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$TAG" --title "PkgScout $TAG" --notes-file notes.md --verify-tag "${flags[@]}"
 
   build:
     needs: create
