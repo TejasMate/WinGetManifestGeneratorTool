@@ -106,6 +106,14 @@ cynic-codegen = { version = "3.14.0", features = ["rkyv"] }
 indoc = "2.0.8"
 rstest = "0.29.1"
 
+[lints.clippy]
+# This single comment-style lint took ~7m 27s single-threaded on `pkgscout`
+# (vs ~25s for the entire workspace with all other lints enabled).
+four_forward_slashes = "allow"
+
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 lto = "thin"
 strip = true

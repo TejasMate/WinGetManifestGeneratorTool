@@ -1,0 +1,7 @@
+# Local development shortcuts.
+# `clippy::four_forward_slashes` is allowed in Cargo.toml, so `lint-fast` keeps
+# all other Clippy lints enabled (including the rest of `clippy::suspicious`).
+[alias]
+lint-fast = "clippy --no-deps --workspace --all-targets -- -D warnings"
+lint-full = "clippy --locked --workspace --all-targets -- -D warnings"
+test-fast = "test --workspace --lib"
