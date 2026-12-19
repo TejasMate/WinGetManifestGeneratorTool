@@ -16,7 +16,7 @@ build = "build.rs"
 members = ["crates/analysis"]
 
 [dependencies]
-pkgscout-analysis = { path = "crates/analysis" }
+pkgscout-analysis = { version = "0.1.0", path = "crates/analysis" }
 # PkgScout pipeline dependencies
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "cargo", "env"] }
