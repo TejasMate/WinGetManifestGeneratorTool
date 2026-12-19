@@ -29,13 +29,75 @@ fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
+/// Most redirects followed.
+const MAX_REDIRECTS: usize = 10;
+
+/// Whether an address is one a redirect from a public URL must not reach:
+/// loopback, private (RFC 1918 and unique-local), link-local (the cloud
+/// metadata address is in here), shared address space, unspecified and
+/// broadcast.
+pub fn is_internal_address(address: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match address {
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || (octets[0] == 100 && (64..128).contains(&octets[1]))
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_internal_address(IpAddr::V4(v4));
+            }
+            let first = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Whether a redirect target is an internal host: an internal IP address
+/// or `localhost`. A host name that only resolves to an internal address
+/// is not caught.
+fn is_internal_target(url: &reqwest::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(v4)) => is_internal_address(std::net::IpAddr::V4(v4)),
+        Some(url::Host::Ipv6(v6)) => is_internal_address(std::net::IpAddr::V6(v6)),
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            name == "localhost" || name.ends_with(".localhost")
+        }
+        None => true,
+    }
+}
+
+/// Follow up to ten redirects, but refuse one that leads to an internal
+/// address (a runner's metadata service, localhost, the local network).
+pub fn safe_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= MAX_REDIRECTS {
+            attempt.error("too many redirects")
+        } else if is_internal_target(attempt.url()) {
+            let message = format!("refusing to follow a redirect to {}", attempt.url());
+            attempt.error(message)
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
 fn client(follow_redirects: bool) -> &'static reqwest::Client {
     static FOLLOW: OnceLock<reqwest::Client> = OnceLock::new();
     static NO_FOLLOW: OnceLock<reqwest::Client> = OnceLock::new();
     if follow_redirects {
         FOLLOW.get_or_init(|| {
             reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::limited(10))
+                .redirect(safe_redirect_policy())
                 .build()
                 .expect("http client")
         })
@@ -460,5 +522,45 @@ mod tests {
         .call()
         .unwrap();
         assert!(head.header("content-length").is_some());
+    }
+
+    #[test]
+    fn internal_addresses_are_recognised() {
+        for text in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "::ffff:127.0.0.1",
+        ] {
+            let address: std::net::IpAddr = text.parse().unwrap();
+            assert!(is_internal_address(address), "{text}");
+        }
+        for text in [
+            "8.8.8.8",
+            "140.82.112.3",
+            "172.32.0.1",
+            "100.128.0.1",
+            "2606:4700::1111",
+        ] {
+            let address: std::net::IpAddr = text.parse().unwrap();
+            assert!(!is_internal_address(address), "{text}");
+        }
+    }
+
+    #[test]
+    fn redirect_targets_are_checked_by_host() {
+        let check = |text: &str| is_internal_target(&reqwest::Url::parse(text).unwrap());
+        assert!(check("http://169.254.169.254/latest/meta-data/"));
+        assert!(check("http://localhost:8080/x"));
+        assert!(check("http://[::1]/x"));
+        assert!(!check("https://github.com/a/b"));
+        assert!(!check("https://objects.githubusercontent.com/x"));
     }
 }

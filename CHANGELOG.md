@@ -19,6 +19,7 @@ All notable changes to PkgScout are listed here. The format follows
 - CI checks formatting; weekly dependency audit and monthly GitHub schema refresh workflows.
 
 ### Fixed
+- Redirects to loopback, private, link-local and shared-address IPs (and `localhost`) are refused, so a vendor URL cannot send a runner to a cloud metadata service. A host name that only resolves to an internal address is not caught.
 - Files copied out of an archive (zip, MSIX bundle, Squirrel package) are capped at `download.max_download_mb`, so a hostile archive cannot fill the disk.
 - The update notice keeps its cache in the user's own cache folder, not in the shared temporary folder.
 - `apply` works in randomly named temporary folders created exclusively, not predictable paths.
