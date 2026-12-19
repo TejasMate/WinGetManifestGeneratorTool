@@ -29,7 +29,7 @@ First release of the Rust tool, renamed from WinGetManifestGeneratorTool.
 - Release workflow publishing Windows and Linux binaries.
 - `config show`: the settings in effect, where they came from, and whether a token is set.
 - `config init`: writes a starter `pkgscout.toml`.
-- `doctor`: one preflight before a batch run (git, winget-pkgs clone, database, token and scopes, fork and its sync status, rate limit).
+- `doctor`: one preflight before a batch run (git, winget-pkgs clone, database, token and scopes, fork and its sync status, REST and GraphQL rate limits; `--json` for CI).
 - `[download]` settings `max_download_mb` and `download_timeout_secs` stop oversized or stalled installer downloads (defaults 4096 MB and 1800 s; 0 turns a limit off).
 - Maintainer commands (`version-cmp`, `import-rules`, `tags`, `debug-csv`, `recheck-plan`,
   `removal-script`) are hidden from `--help`; they still work.

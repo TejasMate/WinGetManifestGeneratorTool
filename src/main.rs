@@ -446,6 +446,9 @@ enum Command {
         /// State database. Default: `db` in the config file, else data/upstream_state.db
         #[arg(long)]
         db: Option<PathBuf>,
+        /// Emit structured JSON to stdout
+        #[arg(long)]
+        json: bool,
     },
 
     /// Check database, repo path and cache stamps before a long run
@@ -1192,13 +1195,18 @@ fn dispatch_command(command: Command, exit_code: &mut u8) -> Result<()> {
             }
             Ok(())
         }
-        Command::Doctor { repo_root, db } => {
+        Command::Doctor {
+            repo_root,
+            db,
+            json,
+        } => {
             let token = settings().token();
             let ready = commands::doctor::run(
                 &root(repo_root),
                 &db_path(db),
                 &settings().target_repo,
                 token.as_deref(),
+                json,
             );
             if !ready {
                 *exit_code = 1;

@@ -27,10 +27,49 @@ fn check(level: Level, name: &'static str, detail: impl Into<String>) -> Check {
     }
 }
 
+/// The checks as one JSON object, for a CI preflight step.
+fn report_json(checks: &[Check]) -> Value {
+    let status = |level: &Level| match level {
+        Level::Ok => "ok",
+        Level::Warn => "warn",
+        Level::Fail => "fail",
+    };
+    let failed = checks.iter().filter(|c| c.level == Level::Fail).count();
+    let warned = checks.iter().filter(|c| c.level == Level::Warn).count();
+    serde_json::json!({
+        "ready": failed == 0,
+        "failed": failed,
+        "warnings": warned,
+        "checks": checks
+            .iter()
+            .map(|c| serde_json::json!({
+                "name": c.name,
+                "status": status(&c.level),
+                "detail": c.detail,
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
 /// Run every check, print the results, and return whether none failed.
-pub fn run(repo_root: &Path, db: &Path, target_repo: &str, token: Option<&str>) -> bool {
+pub fn run(
+    repo_root: &Path,
+    db: &Path,
+    target_repo: &str,
+    token: Option<&str>,
+    json: bool,
+) -> bool {
     let mut checks = vec![check_git(), check_repo_root(repo_root), check_database(db)];
     checks.extend(check_github(target_repo, token));
+
+    if json {
+        let report = report_json(&checks);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+        return report["ready"].as_bool().unwrap_or(false);
+    }
 
     for item in &checks {
         let mark = match item.level {
@@ -249,24 +288,36 @@ fn check_github(target_repo: &str, token: Option<&str>) -> Vec<Check> {
     }
 
     if let Ok((limit, _)) = github_get("https://api.github.com/rate_limit", token) {
-        let core = &limit["resources"]["core"];
-        if let (Some(remaining), Some(total)) = (
-            core.get("remaining").and_then(Value::as_u64),
-            core.get("limit").and_then(Value::as_u64),
-        ) {
-            let level = if remaining < 100 {
-                Level::Warn
-            } else {
-                Level::Ok
-            };
-            checks.push(check(
-                level,
-                "rate limit",
-                format!("{remaining} of {total} REST calls left this hour"),
-            ));
-        }
+        checks.extend(rate_limit_checks(&limit));
     }
     checks
+}
+
+/// One check per quota in a `/rate_limit` answer: REST (`core`) and GraphQL.
+/// Below 100 left is a warning; none left fails, since `apply` and the
+/// duplicate-PR checks would stop part-way.
+fn rate_limit_checks(limit: &Value) -> Vec<Check> {
+    [
+        ("core", "rate limit", "REST calls"),
+        ("graphql", "graphql limit", "GraphQL points"),
+    ]
+    .into_iter()
+    .filter_map(|(key, name, unit)| {
+        let quota = &limit["resources"][key];
+        let remaining = quota.get("remaining").and_then(Value::as_u64)?;
+        let total = quota.get("limit").and_then(Value::as_u64)?;
+        let level = match remaining {
+            0 => Level::Fail,
+            1..100 => Level::Warn,
+            _ => Level::Ok,
+        };
+        Some(check(
+            level,
+            name,
+            format!("{remaining} of {total} {unit} left this hour"),
+        ))
+    })
+    .collect()
 }
 
 #[cfg(test)]
@@ -296,5 +347,39 @@ mod tests {
         let checks = check_github("microsoft/winget-pkgs", None);
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].level, Level::Fail);
+    }
+
+    #[test]
+    fn rate_limits_cover_rest_and_graphql() {
+        let limit = serde_json::json!({"resources": {
+            "core": {"limit": 5000, "remaining": 4000},
+            "graphql": {"limit": 5000, "remaining": 40},
+        }});
+        let checks = rate_limit_checks(&limit);
+        assert_eq!(checks.len(), 2);
+        assert_eq!(checks[0].level, Level::Ok);
+        assert_eq!(checks[1].name, "graphql limit");
+        assert_eq!(checks[1].level, Level::Warn);
+        let spent = serde_json::json!({"resources": {
+            "graphql": {"limit": 5000, "remaining": 0},
+        }});
+        let checks = rate_limit_checks(&spent);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].level, Level::Fail);
+    }
+
+    #[test]
+    fn json_report_counts_failures_and_warnings() {
+        let checks = vec![
+            check(Level::Ok, "git", "fine"),
+            check(Level::Warn, "database", "none"),
+            check(Level::Fail, "token", "missing"),
+        ];
+        let report = report_json(&checks);
+        assert_eq!(report["ready"], false);
+        assert_eq!(report["failed"], 1);
+        assert_eq!(report["warnings"], 1);
+        assert_eq!(report["checks"][2]["status"], "fail");
+        assert_eq!(report["checks"][0]["name"], "git");
     }
 }
