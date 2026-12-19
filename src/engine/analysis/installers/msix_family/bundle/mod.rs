@@ -61,6 +61,7 @@ impl MsixBundle {
         let package_family_name =
             PackageFamilyName::new(bundle.identity.name(), bundle.identity.publisher());
 
+        let mut budget = crate::engine::limits::ExtractBudget::configured();
         Ok(Self {
             msix_files: bundle
                 .packages
@@ -82,7 +83,7 @@ impl MsixBundle {
 
                     let mut embedded_msix = zip.by_name(&file_name)?;
                     let mut temp_file = tempfile::tempfile()?;
-                    crate::engine::limits::copy_extracted(&mut embedded_msix, &mut temp_file)?;
+                    budget.copy(&mut embedded_msix, &mut temp_file)?;
                     Msix::new(BufReader::new(temp_file))
                 })
                 .collect::<Result<Vec<_>>>()?,

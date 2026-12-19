@@ -1,7 +1,6 @@
 use anstream::println;
 use clap::Parser;
 use color_eyre::eyre::Result;
-use reqwest::Client;
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::engine::{
@@ -21,7 +20,7 @@ impl UpdateToken {
     pub async fn run(self) -> Result<()> {
         let credential = TokenManager::credential()?;
 
-        let client = Client::builder()
+        let client = crate::http::hardened_builder()
             .default_headers(default_headers(None))
             .build()?;
 

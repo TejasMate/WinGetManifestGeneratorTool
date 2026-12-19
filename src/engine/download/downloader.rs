@@ -103,11 +103,9 @@ impl Downloader {
     /// [`ClientBuilder::build`]: reqwest::ClientBuilder::build
     pub fn new_with_concurrent(concurrent_downloads: NonZeroUsize) -> reqwest::Result<Self> {
         Ok(Self {
-            client: Client::builder()
+            client: crate::http::hardened_builder()
                 .default_headers(Self::headers())
                 .referer(false)
-                .dns_resolver(crate::http::public_only_resolver())
-                .redirect(crate::http::safe_redirect_policy())
                 .build()?,
             concurrent_downloads,
             limits: {
@@ -235,7 +233,10 @@ impl Downloader {
         pre_download.upgrade_to_https(client).await;
 
         loop {
-            let res = client.get((***pre_download.url()).clone()).send().await?;
+            let target = (***pre_download.url()).clone();
+            crate::http::ensure_public_url(&target)
+                .map_err(|message| color_eyre::eyre::eyre!(message))?;
+            let res = client.get(target).send().await?;
 
             if let Err(err) = res.error_for_status_ref() {
                 return Err(HttpStatusError {

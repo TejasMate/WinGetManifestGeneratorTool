@@ -36,9 +36,66 @@ pub fn copy_extracted<R: Read, W: Write>(reader: &mut R, writer: &mut W) -> io::
     copy_capped(reader, writer, max_extracted_bytes())
 }
 
+/// A byte budget shared by every entry taken out of one archive, so many
+/// entries cannot together write more than the limit.
+#[derive(Debug)]
+pub struct ExtractBudget {
+    remaining: Option<u64>,
+}
+
+impl ExtractBudget {
+    /// A budget of `limit` bytes; `None` is unlimited.
+    pub const fn new(limit: Option<u64>) -> Self {
+        Self { remaining: limit }
+    }
+
+    /// A budget of the configured limit (`download.max_download_mb`).
+    pub fn configured() -> Self {
+        Self::new(max_extracted_bytes())
+    }
+
+    /// Copy one entry, charging its size to the budget.
+    pub fn copy<R: Read, W: Write>(&mut self, reader: &mut R, writer: &mut W) -> io::Result<u64> {
+        let copied = copy_capped(reader, writer, self.remaining).map_err(|error| {
+            if error.kind() == io::ErrorKind::InvalidData {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the archive's entries together are larger than the limit (download.max_download_mb)",
+                )
+            } else {
+                error
+            }
+        })?;
+        if let Some(remaining) = &mut self.remaining {
+            *remaining -= copied;
+        }
+        Ok(copied)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn budget_is_shared_across_entries() {
+        let mut budget = ExtractBudget::new(Some(25));
+        let mut out = Vec::new();
+        assert_eq!(budget.copy(&mut &[1u8; 10][..], &mut out).unwrap(), 10);
+        assert_eq!(budget.copy(&mut &[1u8; 10][..], &mut out).unwrap(), 10);
+        let error = budget.copy(&mut &[1u8; 10][..], &mut out).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("together"), "{error}");
+    }
+
+    #[test]
+    fn unlimited_budget_never_fails() {
+        let mut budget = ExtractBudget::new(None);
+        let mut out = Vec::new();
+        for _ in 0..3 {
+            budget.copy(&mut &[1u8; 10][..], &mut out).unwrap();
+        }
+    }
 
     #[test]
     fn copies_up_to_the_limit() {

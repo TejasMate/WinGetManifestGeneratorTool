@@ -65,7 +65,7 @@ impl GitHub {
     /// raises the rate limit.
     pub fn with_optional_token(token: Option<&SecretString>) -> Result<Self, GitHubError> {
         Ok(Self(
-            Client::builder()
+            crate::http::hardened_builder()
                 .default_headers(default_headers(token))
                 .build()?,
         ))

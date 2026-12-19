@@ -46,7 +46,12 @@ pub fn is_internal_address(address: std::net::IpAddr) -> bool {
                 || v4.is_link_local()
                 || v4.is_unspecified()
                 || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || octets[0] >= 240
                 || (octets[0] == 100 && (64..128).contains(&octets[1]))
+                || (octets[0] == 198 && (octets[1] & 0xfe) == 18)
+                || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
         }
         IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
@@ -55,6 +60,8 @@ pub fn is_internal_address(address: std::net::IpAddr) -> bool {
             let first = v6.segments()[0];
             v6.is_loopback()
                 || v6.is_unspecified()
+                || v6.is_multicast()
+                || (first == 0x2001 && v6.segments()[1] == 0x0db8)
                 || (first & 0xfe00) == 0xfc00
                 || (first & 0xffc0) == 0xfe80
         }
@@ -74,6 +81,26 @@ fn is_internal_target(url: &reqwest::Url) -> bool {
         }
         None => true,
     }
+}
+
+/// Refuse a URL whose host is itself an internal IP address or `localhost`.
+/// The DNS resolver never sees IP literals, so this covers the first request;
+/// redirects are checked by [`safe_redirect_policy`].
+pub fn ensure_public_url(url: &reqwest::Url) -> Result<(), String> {
+    if is_internal_target(url) {
+        Err(format!("refusing to connect to an internal address: {url}"))
+    } else {
+        Ok(())
+    }
+}
+
+/// A client builder with the protections for fetching untrusted URLs:
+/// internal DNS answers are dropped and redirects to internal hosts are
+/// refused. Every `reqwest` client in the program starts from this.
+pub fn hardened_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .dns_resolver(public_only_resolver())
+        .redirect(safe_redirect_policy())
 }
 
 /// A DNS resolver that drops internal addresses from every answer, so a host
@@ -126,13 +153,7 @@ fn client(follow_redirects: bool) -> &'static reqwest::Client {
     static FOLLOW: OnceLock<reqwest::Client> = OnceLock::new();
     static NO_FOLLOW: OnceLock<reqwest::Client> = OnceLock::new();
     if follow_redirects {
-        FOLLOW.get_or_init(|| {
-            reqwest::Client::builder()
-                .dns_resolver(public_only_resolver())
-                .redirect(safe_redirect_policy())
-                .build()
-                .expect("http client")
-        })
+        FOLLOW.get_or_init(|| hardened_builder().build().expect("http client"))
     } else {
         NO_FOLLOW.get_or_init(|| {
             reqwest::Client::builder()
@@ -246,6 +267,13 @@ impl Request {
             mpsc::sync_channel::<Result<(Head, Receiver<std::io::Result<Vec<u8>>>), Error>>(1);
         runtime().handle().spawn(async move {
             let http_client = client(self.follow_redirects);
+            if let Some(message) = reqwest::Url::parse(&self.url)
+                .ok()
+                .and_then(|url| ensure_public_url(&url).err())
+            {
+                let _ = head_tx.send(Err(Error::Message(message)));
+                return;
+            }
             let req_method = match self.method {
                 Method::Get => reqwest::Method::GET,
                 Method::Head => reqwest::Method::HEAD,
@@ -603,5 +631,38 @@ mod tests {
         let name: reqwest::dns::Name = "localhost".parse().expect("name");
         let result = PublicOnlyResolver.resolve(name).await;
         assert!(result.is_err(), "localhost must be refused");
+    }
+
+    #[test]
+    fn new_ranges_are_internal() {
+        for text in [
+            "224.0.0.1",
+            "239.255.255.250",
+            "198.18.0.1",
+            "198.19.255.255",
+            "192.0.0.8",
+            "192.0.2.1",
+            "198.51.100.7",
+            "203.0.113.9",
+            "240.0.0.1",
+            "ff02::1",
+            "2001:db8::1",
+        ] {
+            let address: std::net::IpAddr = text.parse().unwrap();
+            assert!(is_internal_address(address), "{text}");
+        }
+        for text in ["8.8.8.8", "198.20.0.1", "140.82.112.3", "2606:4700::1111"] {
+            let address: std::net::IpAddr = text.parse().unwrap();
+            assert!(!is_internal_address(address), "{text}");
+        }
+    }
+
+    #[test]
+    fn first_request_to_an_ip_literal_is_refused() {
+        let url = |text: &str| reqwest::Url::parse(text).unwrap();
+        assert!(ensure_public_url(&url("http://169.254.169.254/latest/")).is_err());
+        assert!(ensure_public_url(&url("http://localhost:9/")).is_err());
+        assert!(ensure_public_url(&url("https://github.com/")).is_ok());
+        assert!(get("http://169.254.169.254/latest/").call().is_err());
     }
 }

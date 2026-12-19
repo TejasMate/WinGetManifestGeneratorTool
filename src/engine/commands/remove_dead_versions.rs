@@ -8,7 +8,7 @@ use futures_util::{StreamExt, TryFutureExt, TryStreamExt, stream};
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 use itertools::Itertools;
 use owo_colors::OwoColorize;
-use reqwest::{Client, StatusCode};
+use reqwest::StatusCode;
 use secrecy::SecretString;
 use tokio::{sync::mpsc, try_join};
 use winget_types::{
@@ -88,7 +88,7 @@ impl RemoveDeadVersions {
             github.get_versions(&self.package_identifier)
         )?;
 
-        let client = Client::builder()
+        let client = crate::http::hardened_builder()
             .default_headers(default_headers(None))
             .build()?;
 
@@ -203,11 +203,12 @@ impl RemoveDeadVersions {
                         .unique();
 
                     let url_statuses = stream::iter(installer_urls)
-                        .map(|url| {
-                            client
-                                .head((*url).clone())
-                                .send()
-                                .map_ok(|response| (url, response.status()))
+                        .map(|url| async move {
+                            let target = (*url).clone();
+                            crate::http::ensure_public_url(&target)
+                                .map_err(|message| color_eyre::eyre::eyre!(message))?;
+                            let response = client.head(target).send().await?;
+                            Ok::<_, color_eyre::Report>((url, response.status()))
                         })
                         .buffered(2)
                         .try_collect::<Vec<(_, _)>>()

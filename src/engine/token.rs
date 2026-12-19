@@ -50,7 +50,7 @@ impl TokenManager {
         //     * In CI: if no token or if stored token is invalid -> error (never prompt).
         //     * Interactive: if no stored token or stored token is invalid -> prompt and store.
 
-        let client = Client::builder()
+        let client = crate::http::hardened_builder()
             .default_headers(default_headers(None))
             .build()?;
 
