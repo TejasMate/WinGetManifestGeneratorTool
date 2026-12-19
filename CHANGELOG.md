@@ -42,6 +42,8 @@ First release of the Rust tool, renamed from WinGetManifestGeneratorTool.
 - A DNS resolver drops internal addresses from every lookup, so host names that resolve to loopback, the local network or a metadata service are refused, on the first request and after redirects (both HTTP clients).
 - The first request to an internal IP address or `localhost` is refused, not only redirects; multicast, benchmarking, documentation, reserved and `192.0.0.0/24` ranges count as internal. All HTTP clients are built from one hardened builder.
 - Files taken from one MSIX bundle share one size budget (`download.max_download_mb`), so many entries cannot together exceed it.
+- Each release also carries a ready-to-use Homebrew formula (`pkgscout.rb`) with the real version and SHA-256 values.
+- Download URLs are checked for internal addresses before any request, including the HTTP-to-HTTPS probe.
 - Release archives carry build provenance attestations (`gh attestation verify`), next to the existing `.sha256` files.
 - Redirects to loopback, private, link-local and shared-address IPs (and `localhost`) are refused, so a vendor URL cannot send a runner to a cloud metadata service. A host name that only resolves to an internal address is not caught.
 - Files copied out of an archive (zip, MSIX bundle, Squirrel package) are capped at `download.max_download_mb`, so a hostile archive cannot fill the disk.

@@ -226,6 +226,9 @@ impl Downloader {
     }
 
     pub async fn pre_fetch(&self, client: &Client, url: Url) -> Result<Download> {
+        // Before any request, including the HTTPS probe below.
+        crate::http::ensure_public_url(&url).map_err(|message| color_eyre::eyre::eyre!(message))?;
+
         let mut pre_download: PreDownload = url.into();
 
         pre_download.convert_to_github_versioned().await?;
@@ -411,6 +414,27 @@ impl fmt::Display for ContentTypeError {
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn internal_ip_literal_is_refused_before_any_connection() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/app.exe")).unwrap();
+        let downloader = super::Downloader::new_with_concurrent(
+            super::Downloader::default_concurrent_downloads(),
+        )
+        .unwrap();
+        let Err(error) = downloader.pre_fetch(&downloader.client, url.into()).await else {
+            panic!("an internal address must be refused");
+        };
+        assert!(error.to_string().contains("internal address"), "{error}");
+        // Nothing connected, not even the HTTPS probe.
+        assert!(matches!(
+            listener.accept(),
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
+        ));
+    }
     use reqwest::header::HeaderValue;
     use rstest::rstest;
     use url::Url;

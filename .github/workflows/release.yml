@@ -75,3 +75,27 @@ jobs:
         run: |
           shasum -a 256 ${{ matrix.archive }} > ${{ matrix.archive }}.sha256
           gh release upload "${{ github.ref_name }}" ${{ matrix.archive }} ${{ matrix.archive }}.sha256 --clobber
+
+  formula:
+    # A Homebrew formula with the real version and SHA-256 values, attached to
+    # the release. Copy it into a tap; nothing is pushed anywhere else.
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Fill in the formula
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          cp packaging/homebrew/pkgscout.rb pkgscout.rb
+          sed -i "s/^  version \".*\"/  version \"$version\"/" pkgscout.rb
+          for target in macos-arm64:MACOS_ARM64 macos-x64:MACOS_X64 linux-x64:LINUX_X64; do
+            name="pkgscout-${TAG}-${target%%:*}.tar.gz"
+            gh release download "$TAG" --pattern "$name.sha256" --dir sums --repo "$GITHUB_REPOSITORY"
+            sum="$(cut -d' ' -f1 "sums/$name.sha256")"
+            sed -i "s/REPLACE_WITH_${target##*:}_SHA256/$sum/" pkgscout.rb
+          done
+          if grep -q REPLACE_WITH pkgscout.rb; then echo "formula still has placeholders"; exit 1; fi
+          gh release upload "$TAG" pkgscout.rb --clobber --repo "$GITHUB_REPOSITORY"
